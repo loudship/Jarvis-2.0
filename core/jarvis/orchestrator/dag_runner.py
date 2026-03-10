@@ -94,6 +94,7 @@ class DagRunner:
                     next_node = self._next_node(prepared, current_ordinal, nodes_by_id)
                     result = self._spawn_node_process(
                         execution_id=execution_id,
+                        ui_session_id=ui_session_id,
                         node_payload=current_node,
                         resolved_inputs=resolved_inputs,
                         timeout_sec=int(definition.timeout_sec),
@@ -133,6 +134,8 @@ class DagRunner:
                     },
                 )
                 for manifest in manifests:
+                    final_metadata = dict(manifest.get("metadata") or {})
+                    final_metadata["event"] = "final_artifact"
                     umb.append_pipeline_result(
                         execution_id,
                         ui_session_id,
@@ -141,7 +144,7 @@ class DagRunner:
                         str(manifest.get("payload_type") or "text"),
                         str(manifest.get("file_path") or ""),
                         summary=str(manifest.get("summary") or result.get("summary") or ""),
-                        metadata=manifest.get("metadata") or {},
+                        metadata=final_metadata,
                         timestamp=float(manifest.get("timestamp") or finished_at),
                     )
 
@@ -281,6 +284,7 @@ class DagRunner:
         self,
         *,
         execution_id: str,
+        ui_session_id: str,
         node_payload: dict[str, Any],
         resolved_inputs: list[dict[str, Any]],
         timeout_sec: int,
@@ -294,6 +298,7 @@ class DagRunner:
             kwargs={
                 "result_queue": result_queue,
                 "execution_id": execution_id,
+                "ui_session_id": ui_session_id,
                 "node_payload": node_payload,
                 "resolved_inputs": resolved_inputs,
                 "cache_root": self.cache_root,

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.jarvis.plugins.registry import get_node_plugin, iter_node_plugins
+
 
 @dataclass(frozen=True)
 class NodeExecutionDefinition:
@@ -41,84 +43,33 @@ class NodeExecutionDefinition:
         }
 
 
-NODE_DEFINITIONS: dict[str, NodeExecutionDefinition] = {
-    "omni_agent": NodeExecutionDefinition(
-        template_id="omni_agent",
-        title="Omni-Agent",
-        executor_kind="gpu_model",
-        device_preference="gpu",
-        model_key="omni_agent/default",
-        router_model_id="qwen2.5:7b",
-        prefetch_key="omni_agent/default",
-        timeout_sec=180,
-        input_ports=("prompt", "context"),
-        output_ports=("response", "artifact"),
-    ),
-    "librarian": NodeExecutionDefinition(
-        template_id="librarian",
-        title="Librarian",
-        executor_kind="lore_lookup",
-        device_preference="cpu",
-        model_key="librarian/default",
-        router_model_id="qwen2.5:7b",
-        prefetch_key="librarian/default",
-        timeout_sec=90,
-        input_ports=("query",),
-        output_ports=("context",),
-    ),
-    "critic": NodeExecutionDefinition(
-        template_id="critic",
-        title="Critic",
-        executor_kind="gpu_model",
-        device_preference="gpu",
-        model_key="critic/default",
-        router_model_id="qwen2.5:7b",
-        prefetch_key="critic/default",
-        timeout_sec=150,
-        input_ports=("draft",),
-        output_ports=("notes",),
-    ),
-    "researcher": NodeExecutionDefinition(
-        template_id="researcher",
-        title="Researcher",
-        executor_kind="gpu_model",
-        device_preference="gpu",
-        model_key="researcher/default",
-        router_model_id="qwen2.5:7b",
-        prefetch_key="researcher/default",
-        timeout_sec=180,
-        input_ports=("topic",),
-        output_ports=("findings",),
-    ),
-    "semantic_search": NodeExecutionDefinition(
-        template_id="semantic_search",
-        title="Semantic Search",
-        executor_kind="semantic_search",
-        device_preference="cpu",
-        model_key="semantic_search/default",
-        router_model_id="qwen2.5:7b",
-        prefetch_key="semantic_search/default",
-        timeout_sec=120,
-        input_ports=("query",),
-        output_ports=("matches",),
-    ),
-    "shell_tool": NodeExecutionDefinition(
-        template_id="shell_tool",
-        title="Shell Tool",
-        executor_kind="shell",
-        device_preference="cpu",
-        timeout_sec=60,
-        input_ports=("payload",),
-        output_ports=("result",),
-    ),
-}
+
+def _definition_from_plugin(plugin) -> NodeExecutionDefinition:
+    return NodeExecutionDefinition(
+        template_id=str(plugin.template_id),
+        title=str(plugin.title),
+        executor_kind=str(plugin.executor_kind or "cpu"),
+        device_preference=str(plugin.device_preference or "cpu"),
+        model_key=str(plugin.model_key or ""),
+        router_model_id=str(plugin.router_model_id or ""),
+        prefetch_key=str(plugin.prefetch_key or ""),
+        timeout_sec=int(plugin.timeout_sec),
+        artifact_mode=str(plugin.artifact_mode or "file_pointer"),
+        input_ports=tuple(port.port_id for port in plugin.input_ports),
+        output_ports=tuple(port.port_id for port in plugin.output_ports),
+        prefetch_paths=tuple(getattr(plugin, "prefetch_paths", ()) or ()),
+    )
+
+
+
+def iter_node_definitions(*, force_reload: bool = False) -> tuple[NodeExecutionDefinition, ...]:
+    return tuple(_definition_from_plugin(plugin) for plugin in iter_node_plugins(force_reload=force_reload))
+
 
 
 def get_node_definition(template_id: str) -> NodeExecutionDefinition:
-    try:
-        return NODE_DEFINITIONS[str(template_id)]
-    except KeyError as exc:
-        raise ValueError(f"Unknown node template '{template_id}'.") from exc
+    return _definition_from_plugin(get_node_plugin(template_id))
+
 
 
 def normalize_node_payload(node_payload: dict[str, Any]) -> dict[str, Any]:
@@ -140,13 +91,14 @@ def normalize_node_payload(node_payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+
 def ensure_router_registry() -> None:
     try:
         from core.jarvis.glm.inference_router import router
     except Exception:
         return
 
-    for definition in NODE_DEFINITIONS.values():
+    for definition in iter_node_definitions():
         manifest = definition.router_manifest()
         if manifest is None:
             continue
@@ -155,9 +107,9 @@ def ensure_router_registry() -> None:
 
 
 __all__ = [
-    "NODE_DEFINITIONS",
     "NodeExecutionDefinition",
     "ensure_router_registry",
     "get_node_definition",
+    "iter_node_definitions",
     "normalize_node_payload",
 ]

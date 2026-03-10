@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.jarvis.plugins.registry import iter_node_plugins
 from core.jarvis.ui.matrix.pipeline_blueprint import PortSpec, PortType
 
 
@@ -22,135 +23,83 @@ class NodeTemplate:
         return self.inputs + self.outputs
 
 
-NODE_TEMPLATES: tuple[NodeTemplate, ...] = (
-    NodeTemplate(
-        template_id="omni_agent",
-        title="Omni-Agent",
-        accent="#6EC1FF",
-        default_size=(240.0, 150.0),
-        inputs=(
-            PortSpec("prompt", "Prompt", "input", PortType.TEXT, required=True),
-            PortSpec("context", "Context", "input", PortType.JSON),
+NODE_TEMPLATES: tuple[NodeTemplate, ...] = ()
+NODE_TEMPLATE_MAP: dict[str, NodeTemplate] = {}
+
+
+
+def _port_type_from_plugin(port_type: str) -> PortType:
+    normalized = str(port_type or "any").lower()
+    if normalized == PortType.TEXT.value:
+        return PortType.TEXT
+    if normalized == PortType.JSON.value:
+        return PortType.JSON
+    if normalized == PortType.COMMAND.value:
+        return PortType.COMMAND
+    return PortType.ANY
+
+
+
+def _build_template(plugin) -> NodeTemplate:
+    return NodeTemplate(
+        template_id=str(plugin.template_id),
+        title=str(plugin.title),
+        accent=str(plugin.accent or "#9AA5B1"),
+        default_size=(float(plugin.default_size[0]), float(plugin.default_size[1])),
+        inputs=tuple(
+            PortSpec(
+                port.port_id,
+                port.label,
+                port.direction,
+                _port_type_from_plugin(port.port_type),
+                required=bool(port.required),
+                multiple=bool(port.multiple),
+            )
+            for port in plugin.input_ports
         ),
-        outputs=(
-            PortSpec("response", "Response", "output", PortType.TEXT, multiple=True),
-            PortSpec("artifact", "Artifact", "output", PortType.JSON, multiple=True),
+        outputs=tuple(
+            PortSpec(
+                port.port_id,
+                port.label,
+                port.direction,
+                _port_type_from_plugin(port.port_type),
+                required=bool(port.required),
+                multiple=bool(port.multiple),
+            )
+            for port in plugin.output_ports
         ),
-        config={"mode": "chat"},
-        runtime={
-            "executor_kind": "gpu_model",
-            "device_preference": "gpu",
-            "model_key": "omni_agent/default",
-            "prefetch_key": "omni_agent/default",
-            "timeout_sec": 180,
-            "artifact_mode": "file_pointer",
-        },
-        description="Primary orchestration node for text-first planning flows.",
-    ),
-    NodeTemplate(
-        template_id="librarian",
-        title="Librarian",
-        accent="#84DCC6",
-        default_size=(220.0, 140.0),
-        inputs=(PortSpec("query", "Query", "input", PortType.TEXT, required=True),),
-        outputs=(PortSpec("context", "Context", "output", PortType.JSON, multiple=True),),
-        config={"source": "umb"},
-        runtime={
-            "executor_kind": "lore_lookup",
-            "device_preference": "cpu",
-            "model_key": "librarian/default",
-            "prefetch_key": "librarian/default",
-            "timeout_sec": 90,
-            "artifact_mode": "file_pointer",
-        },
-        description="Queries local lore and returns structured context.",
-    ),
-    NodeTemplate(
-        template_id="critic",
-        title="Critic",
-        accent="#F2994A",
-        default_size=(220.0, 140.0),
-        inputs=(PortSpec("draft", "Draft", "input", PortType.TEXT, required=True),),
-        outputs=(PortSpec("notes", "Notes", "output", PortType.TEXT, multiple=True),),
-        config={"tone": "constructive"},
-        runtime={
-            "executor_kind": "gpu_model",
-            "device_preference": "gpu",
-            "model_key": "critic/default",
-            "prefetch_key": "critic/default",
-            "timeout_sec": 150,
-            "artifact_mode": "file_pointer",
-        },
-        description="Reviews a draft and returns feedback.",
-    ),
-    NodeTemplate(
-        template_id="researcher",
-        title="Researcher",
-        accent="#BB8CEE",
-        default_size=(220.0, 140.0),
-        inputs=(PortSpec("topic", "Topic", "input", PortType.TEXT, required=True),),
-        outputs=(PortSpec("findings", "Findings", "output", PortType.TEXT, multiple=True),),
-        config={"scope": "local_only"},
-        runtime={
-            "executor_kind": "gpu_model",
-            "device_preference": "gpu",
-            "model_key": "researcher/default",
-            "prefetch_key": "researcher/default",
-            "timeout_sec": 180,
-            "artifact_mode": "file_pointer",
-        },
-        description="Builds local-only research packets from indexed material.",
-    ),
-    NodeTemplate(
-        template_id="semantic_search",
-        title="Semantic Search",
-        accent="#4CB6CB",
-        default_size=(230.0, 140.0),
-        inputs=(PortSpec("query", "Query", "input", PortType.TEXT, required=True),),
-        outputs=(PortSpec("matches", "Matches", "output", PortType.JSON, multiple=True),),
-        config={"top_k": 5},
-        runtime={
-            "executor_kind": "semantic_search",
-            "device_preference": "cpu",
-            "model_key": "semantic_search/default",
-            "prefetch_key": "semantic_search/default",
-            "timeout_sec": 120,
-            "artifact_mode": "file_pointer",
-        },
-        description="Runs vector search and yields structured matches.",
-    ),
-    NodeTemplate(
-        template_id="shell_tool",
-        title="Shell Tool",
-        accent="#9AA5B1",
-        default_size=(220.0, 140.0),
-        inputs=(PortSpec("payload", "Payload", "input", PortType.ANY, multiple=True),),
-        outputs=(PortSpec("result", "Result", "output", PortType.TEXT, multiple=True),),
-        config={"executor": "local_shell"},
-        runtime={
-            "executor_kind": "shell",
-            "device_preference": "cpu",
-            "model_key": "",
-            "prefetch_key": "",
-            "timeout_sec": 60,
-            "artifact_mode": "file_pointer",
-        },
-        description="Terminal-adjacent utility node for local tooling.",
-    ),
-)
-
-NODE_TEMPLATE_MAP = {template.template_id: template for template in NODE_TEMPLATES}
+        config=dict(plugin.default_config or {}),
+        runtime=plugin.runtime_manifest(),
+        description=str(plugin.description or ""),
+    )
 
 
-def iter_node_templates() -> tuple[NodeTemplate, ...]:
+
+def _refresh_catalog(*, force_reload: bool = False) -> tuple[NodeTemplate, ...]:
+    global NODE_TEMPLATES, NODE_TEMPLATE_MAP
+    NODE_TEMPLATES = tuple(_build_template(plugin) for plugin in iter_node_plugins(force_reload=force_reload))
+    NODE_TEMPLATE_MAP = {template.template_id: template for template in NODE_TEMPLATES}
     return NODE_TEMPLATES
 
 
+
+def iter_node_templates(*, force_reload: bool = False) -> tuple[NodeTemplate, ...]:
+    if force_reload or not NODE_TEMPLATES:
+        return _refresh_catalog(force_reload=force_reload)
+    return NODE_TEMPLATES
+
+
+
 def get_node_template(template_id: str) -> NodeTemplate:
+    if not NODE_TEMPLATE_MAP:
+        _refresh_catalog()
     try:
         return NODE_TEMPLATE_MAP[template_id]
     except KeyError as exc:
         raise ValueError(f"Unknown node template '{template_id}'.") from exc
 
 
-__all__ = ["NodeTemplate", "NODE_TEMPLATES", "get_node_template", "iter_node_templates"]
+_refresh_catalog()
+
+
+__all__ = ["NodeTemplate", "NODE_TEMPLATES", "NODE_TEMPLATE_MAP", "get_node_template", "iter_node_templates"]

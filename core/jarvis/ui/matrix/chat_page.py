@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPushButton,
     QPlainTextEdit,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -18,6 +19,7 @@ class OmniAgentChatPage(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("Card")
+        self._active_stream_key: str | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 20, 20, 20)
@@ -76,6 +78,10 @@ class OmniAgentChatPage(QWidget):
         self.transcript.appendPlainText(f"[local] {text}")
         self.input.clear()
 
+    def _move_to_end(self) -> None:
+        self.transcript.moveCursor(QTextCursor.MoveOperation.End)
+        self.transcript.ensureCursorVisible()
+
     @pyqtSlot(dict)
     def append_execution_status(self, payload: dict) -> None:
         status = str(payload.get("status") or "unknown").upper()
@@ -100,7 +106,26 @@ class OmniAgentChatPage(QWidget):
         port_id = str(payload.get("output_port_id") or "output")
         summary = str(payload.get("summary") or "result ready")
         file_path = str(payload.get("file_path") or "")
-        self.transcript.appendPlainText(f"[result] {node_id}.{port_id} | {summary} | {file_path}")
+        metadata = payload.get("metadata") or {}
+        event = str(metadata.get("event") or "")
+        stream_key = f"{node_id}.{port_id}"
+
+        if event == "stream_chunk":
+            self._move_to_end()
+            if self._active_stream_key != stream_key:
+                if self._active_stream_key is not None:
+                    self.transcript.insertPlainText("\n")
+                self.transcript.insertPlainText(f"[stream] {stream_key} | ")
+                self._active_stream_key = stream_key
+            self.transcript.insertPlainText(summary)
+            self.transcript.ensureCursorVisible()
+            return
+
+        if self._active_stream_key is not None:
+            self._move_to_end()
+            self.transcript.insertPlainText("\n")
+            self._active_stream_key = None
+        self.transcript.appendPlainText(f"[result] {stream_key} | {summary} | {file_path}")
 
 
 __all__ = ["OmniAgentChatPage"]
