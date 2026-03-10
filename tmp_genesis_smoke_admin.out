@@ -1,0 +1,129 @@
+is_admin=True
+{
+  "run_stamp": "1773102344",
+  "seed_tokens": 5865,
+  "pre_radar_text": "1. [Invariant: Winter Concord] (0.792)\nThe Winter Concord of 631 A.E. was signed in Port Helion beneath the Glass Meridian during validation run 1773099124.\n\n2. [Invariant: Winter Concord] (0.792)\nThe Winter Concord of 631 A.E. was signed in Port Helion beneath the Glass Meridian during validation run 1773098057.\n\n3. [Invariant: Winter Concord] (0.790)\nThe Winter Concord of 631 A.E. was signed in Port Helion beneath the Glass Meridian during validation run 1773099216.",
+  "completed": true,
+  "completion_payload": {
+    "created": 5,
+    "chunk_hash": "1079be40944dce3416c758aa66e2a2e948051637883b933084c9db2fc93c5b85",
+    "token_count": 5865,
+    "unfolded_tokens": 5865,
+    "source": "manual_command",
+    "invariants": [
+      "es as the treaty harbor of the Brass Coast.",
+      "The Obsidian Stair descends from the Gate of Rime to the Archive Wells cut under the basalt shelf.",
+      "House Serevan keeps the Meridian Crown in the Vault of Sable Hours and may present it only during a lawful regency.",
+      "These are immutable world facts for the living archive and not passing dialogue or ornamental prose.",
+      "The Winter Concord of 631 A.E."
+    ],
+    "lane_ok": true,
+    "timestamp": 1773102370.8902192
+  },
+  "post_radar_text": "1. [Invariant: Winter Concord] (0.656)\nThe Winter Concord of 631 A.E. was signed in Port Helion beneath the Glass Meridian during validation run 1773098057.\n\n2. [Invariant: Winter Concord] (0.653)\nThe Winter Concord of 631 A.E. was signed in Port Helion beneath the Glass Meridian during validation run 1773099216.\n\n3. [Invariant: Winter Concord] (0.653)\nThe Winter Concord of 631 A.E. was signed in Port Helion beneath the Glass Meridian during validation run 1773097881.",
+  "matching_vector_hits": [
+    {
+      "entity_name": "Invariant: Meridian Crown",
+      "content": "House Serevan keeps the Meridian Crown in the Vault of Sable Hours and may present it only during a lawful regency.",
+      "score": 0.6658113690048145
+    },
+    {
+      "entity_name": "Invariant: Meridian Crown",
+      "content": "House Serevan keeps the Meridian Crown in the Vault of Sable Hours and may present it only during a lawful regency.",
+      "score": 0.6658113690048145
+    },
+    {
+      "entity_name": "Invariant: House Serevan's Role",
+      "content": "House Serevan keeps the Meridian Crown in the Vault of Sable Hours and may present it only during a lawful regency.",
+      "score": 0.6658113690048145
+    },
+    {
+      "entity_name": "Invariant: House Serevan's Role",
+      "content": "House Serevan keeps the Meridian Crown in the Vault of Sable Hours and may present it only during a lawful regency.",
+      "score": 0.6658113690048145
+    },
+    {
+      "entity_name": "Invariant: Meridian Crown",
+      "content": "House Serevan keeps the Meridian Crown in the Vault of Sable Hours and may present it only during a lawful regency.",
+      "score": 0.6658113690048145
+    }
+  ],
+  "new_invariants": [
+    {
+      "id": 70,
+      "entity_name": "Invariant: Context",
+      "content": "The Winter Concord of 631 A.E.",
+      "has_embedding": true
+    },
+    {
+      "id": 65,
+      "entity_name": "Invariant: Context",
+      "content": "The Winter Concord of 631 A.E.",
+      "has_embedding": true
+    },
+    {
+      "id": 60,
+      "entity_name": "Invariant: Context",
+      "content": "The Winter Concord of 631 A.E.",
+      "has_embedding": true
+    },
+    {
+      "id": 55,
+      "entity_name": "Invariant: Context",
+      "content": "The Winter Concord of 631 A.E.",
+      "has_embedding": true
+    },
+    {
+      "id": 50,
+      "entity_name": "Invariant: Context",
+      "content": "The Winter Concord of 631 A.E.",
+      "has_embedding": true
+    },
+    {
+      "id": 45,
+      "entity_name": "Invariant: Context",
+      "content": "The Winter Concord of 631 A.E.",
+      "has_embedding": true
+    }
+  ],
+  "batch_state_sequence": [
+    "batch",
+    "batch",
+    "acquiring",
+    "active",
+    "released"
+  ],
+  "agent_state_count": 3,
+  "fold_event_count": 2,
+  "typed_sentences": 3,
+  "baseline_loaded_models": [],
+  "post_loaded_models": [],
+  "baseline_vram_mb": 0,
+  "final_vram_mb": 0,
+  "baseline_budget_mb": 11175,
+  "final_budget_mb": 11175,
+  "max_vram_mb": 0,
+  "max_ccd0_avg": 75.51,
+  "max_ccd1_avg": 62.5,
+  "avg_ccd0_avg": 49.64,
+  "avg_ccd1_avg": 44.48,
+  "batch_visible": true,
+  "batch_appearance_ms": 70.23,
+  "librarian_activation_ms": 862.05,
+  "synthesis_duration_ms": 25163.47,
+  "max_ui_heartbeat_ms": 851.27,
+  "p95_ui_heartbeat_ms": 84.68,
+  "checks": {
+    "seed_is_2500_plus_tokens": true,
+    "pre_radar_has_no_hits": false,
+    "batch_block_appeared_under_500ms": true,
+    "ccd0_below_15_percent": false,
+    "ccd1_spiked": true,
+    "vram_under_11488_mb": true,
+    "lore_nodes_indexed": true,
+    "embeddings_present": true,
+    "radar_shows_invariant": true,
+    "batch_model_unloaded": true,
+    "ui_heartbeat_under_100ms": false
+  }
+}

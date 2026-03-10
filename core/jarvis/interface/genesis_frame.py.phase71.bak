@@ -1,0 +1,1697 @@
+import hashlib
+import json
+import logging
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+    from PySide6.QtGui import QColor, QCloseEvent, QFont, QKeySequence, QPainter, QPen, QShortcut
+    from PySide6.QtWidgets import (
+        QApplication,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QLayout,
+        QLineEdit,
+        QMainWindow,
+        QPlainTextEdit,
+        QPushButton,
+        QScrollArea,
+        QSizePolicy,
+        QStatusBar,
+        QVBoxLayout,
+        QWidget,
+    )
+except ImportError:  # pragma: no cover
+    try:
+        from PyQt6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal as Signal
+        from PyQt6.QtGui import QColor, QCloseEvent, QFont, QKeySequence, QPainter, QPen, QShortcut
+        from PyQt6.QtWidgets import (
+            QApplication,
+            QFrame,
+            QHBoxLayout,
+            QLabel,
+            QLayout,
+            QLineEdit,
+            QMainWindow,
+            QPlainTextEdit,
+            QPushButton,
+            QScrollArea,
+            QSizePolicy,
+            QStatusBar,
+            QVBoxLayout,
+            QWidget,
+        )
+    except ImportError:  # pragma: no cover
+        QApplication = None  # type: ignore[assignment]
+        QFrame = object  # type: ignore[assignment]
+        QHBoxLayout = object  # type: ignore[assignment]
+        QLabel = object  # type: ignore[assignment]
+        QLayout = object  # type: ignore[assignment]
+        QLineEdit = object  # type: ignore[assignment]
+        QMainWindow = object  # type: ignore[assignment]
+        QPlainTextEdit = object  # type: ignore[assignment]
+        QPushButton = object  # type: ignore[assignment]
+        QScrollArea = object  # type: ignore[assignment]
+        QSizePolicy = object  # type: ignore[assignment]
+        QStatusBar = object  # type: ignore[assignment]
+        QVBoxLayout = object  # type: ignore[assignment]
+        QWidget = object  # type: ignore[assignment]
+        QCloseEvent = object  # type: ignore[assignment]
+        QTimer = object  # type: ignore[assignment]
+        QPainter = object  # type: ignore[assignment]
+        QColor = object  # type: ignore[assignment]
+        QPen = object  # type: ignore[assignment]
+        QFont = object  # type: ignore[assignment]
+        QShortcut = object  # type: ignore[assignment]
+        QKeySequence = object  # type: ignore[assignment]
+        QPoint = object  # type: ignore[assignment]
+        QRect = object  # type: ignore[assignment]
+        QRectF = object  # type: ignore[assignment]
+        QSize = object  # type: ignore[assignment]
+        Qt = object  # type: ignore[assignment]
+        Signal = object  # type: ignore[assignment]
+
+from core.jarvis.arbiter.vram_daemon import arbiter
+from core.jarvis.glm.inference_router import router
+from core.jarvis.interface.telemetry_bridge import TelemetryWatcher
+from core.jarvis.orchestrator.command_orchestrator import command_orchestrator
+from core.jarvis.orchestrator.director import director
+from core.jarvis.os_bridge.affinity_manager import affinity
+from core.jarvis.umb.umb_daemon import umb
+from core.jarvis.umb.vector_engine import vector_engine
+
+logger = logging.getLogger("Genesis_Frame")
+
+
+class FlowLayout(QLayout):
+    """Minimal flow layout for interactive lore nodes."""
+
+    def __init__(self, parent: Optional[QWidget] = None, margin: int = 0, spacing: int = 8):
+        super().__init__(parent)
+        self._items: List[Any] = []
+        self._spacing = max(0, int(spacing))
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self):
+        while self.count():
+            self.takeAt(0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width: int):
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect, test_only: bool):
+        left, top, right, bottom = self.getContentsMargins()
+        effective = rect.adjusted(left, top, -right, -bottom)
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+
+        for item in self._items:
+            widget = item.widget()
+            spacing_x = self.spacing()
+            spacing_y = self.spacing()
+            if widget is not None and widget.style() is not None:
+                spacing_x += widget.style().layoutSpacing(
+                    QSizePolicy.ControlType.PushButton,
+                    QSizePolicy.ControlType.PushButton,
+                    Qt.Orientation.Horizontal,
+                )
+                spacing_y += widget.style().layoutSpacing(
+                    QSizePolicy.ControlType.PushButton,
+                    QSizePolicy.ControlType.PushButton,
+                    Qt.Orientation.Vertical,
+                )
+
+            next_x = x + item.sizeHint().width() + spacing_x
+            if line_height > 0 and next_x - spacing_x > effective.right():
+                x = effective.x()
+                y += line_height + spacing_y
+                next_x = x + item.sizeHint().width() + spacing_x
+                line_height = 0
+
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
+
+            x = next_x
+            line_height = max(line_height, item.sizeHint().height())
+
+        return y + line_height - rect.y() + bottom
+
+    def spacing(self):
+        return self._spacing
+
+
+class LoreRadarNode(QPushButton):
+    """Clickable invariant node rendered inside the Lore Radar."""
+
+    def __init__(self, entity: str, content: str, score: float, parent: Optional[QWidget] = None):
+        label = str(entity or "Invariant").strip() or "Invariant"
+        super().__init__(label, parent)
+        self.content = str(content or "").strip()
+        self.score = float(score or 0.0)
+        self.setObjectName("LoreRadarNode")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(self.content or label)
+        self.setCheckable(False)
+        self.setMinimumHeight(28)
+        self.setMaximumWidth(188)
+
+
+class LoreRadarView(QFrame):
+    """Interactive radar surface that still exposes a text snapshot for harness checks."""
+
+    node_activated = Signal(str)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("LoreRadarView")
+        self._placeholder_text = ""
+        self._plain_text_snapshot = ""
+        self._hits: List[Dict[str, Any]] = []
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        self.status_label = QLabel(self)
+        self.status_label.setObjectName("LoreRadarStatus")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setObjectName("RadarNodeScroll")
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        layout.addWidget(self.scroll_area, 1)
+
+        self.node_host = QWidget(self.scroll_area)
+        self.node_flow = FlowLayout(margin=0, spacing=8)
+        self.node_host.setLayout(self.node_flow)
+        self.scroll_area.setWidget(self.node_host)
+
+        self.setPlaceholderText("Live radar will track your active paragraph.")
+
+    def _clear_nodes(self):
+        while self.node_flow.count():
+            item = self.node_flow.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
+
+    def setPlaceholderText(self, text: str):
+        self._placeholder_text = str(text or "")
+        if not self._plain_text_snapshot:
+            self.status_label.setText(self._placeholder_text)
+
+    def setPlainText(self, text: str):
+        message = str(text or "").strip() or self._placeholder_text
+        self._clear_nodes()
+        self._hits = []
+        self._plain_text_snapshot = message
+        self.status_label.setText(message)
+
+    def set_hits(self, hits: List[Dict[str, Any]]):
+        clean_hits = hits if isinstance(hits, list) else []
+        if not clean_hits:
+            self.setPlainText("No semantic lore matches were found.")
+            return
+
+        self._clear_nodes()
+        self._hits = list(clean_hits)
+        self.status_label.setText("Hover for invariant detail. Click a node to insert it at the cursor.")
+
+        lines: List[str] = []
+        for idx, hit in enumerate(clean_hits, start=1):
+            entity = str(hit.get("entity_name") or "Lore Node")
+            content = str(hit.get("content") or "").strip()
+            score = float(hit.get("score", 0.0) or 0.0)
+            trimmed = (content[:297] + "...") if len(content) > 300 else content
+            lines.append(f"{idx}. [{entity}] ({score:.3f})\n{trimmed}")
+
+            node = LoreRadarNode(entity=entity, content=content, score=score, parent=self.node_host)
+            node.clicked.connect(lambda _checked=False, lore_text=content: self.node_activated.emit(lore_text))
+            self.node_flow.addWidget(node)
+
+        self._plain_text_snapshot = "\n\n".join(lines)
+
+    def toPlainText(self) -> str:
+        return str(self._plain_text_snapshot or self.status_label.text() or "")
+
+class HardwareOccupancyMap(QWidget):
+    """Custom widget for VRAM segmentation and 16-core activity visualization."""
+
+    def __init__(self, safe_vram_budget_mb: int = 11488, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.safe_vram_budget_mb = max(1, int(safe_vram_budget_mb))
+        self.os_reserved_mb = 800
+        self.usage_mb = 0
+        self.risk_name = "UNKNOWN"
+
+        self.model_residency: List[Dict[str, Any]] = []
+        self.batch_lease_active = False
+        self.cores: List[float] = [0.0] * 16
+        self.active: List[bool] = [False] * 16
+        self.pulse_on = True
+
+        self.pulse_timer = QTimer(self)
+        self.pulse_timer.setInterval(250)
+        self.pulse_timer.timeout.connect(self._advance_pulse)
+        self.pulse_timer.start()
+
+        self.setMinimumHeight(298)
+
+    def _advance_pulse(self):
+        self.pulse_on = not self.pulse_on
+        self.update()
+
+    def update_vram(self, data: Dict[str, Any]):
+        self.usage_mb = int(data.get("usage_mb", 0) or 0)
+        self.risk_name = str(data.get("risk_name", "UNKNOWN") or "UNKNOWN")
+        self.update()
+
+    def update_core_activity(self, data: Dict[str, Any]):
+        incoming_cores = data.get("cores", [])
+        incoming_active = data.get("active", [])
+
+        if isinstance(incoming_cores, list):
+            merged = [float(value) for value in incoming_cores[:16]]
+            if len(merged) < 16:
+                merged.extend([0.0] * (16 - len(merged)))
+            self.cores = merged
+
+        if isinstance(incoming_active, list):
+            merged_active = [bool(value) for value in incoming_active[:16]]
+            if len(merged_active) < 16:
+                merged_active.extend([False] * (16 - len(merged_active)))
+            self.active = merged_active
+
+        self.update()
+
+    def set_model_residency(self, residency: List[Dict[str, Any]]):
+        self.model_residency = list(residency)
+        self.update()
+
+    def set_batch_lease_active(self, active: bool):
+        self.batch_lease_active = bool(active)
+        self.update()
+
+    def _compute_model_bus_segments(self) -> List[Tuple[str, bool, str]]:
+        realtime_active = False
+        batch_active = bool(self.batch_lease_active)
+
+        for meta in self.model_residency:
+            lane = str(meta.get("lane", "batch")).lower()
+            if lane == "realtime":
+                realtime_active = True
+            elif lane == "batch":
+                batch_active = True
+
+        return [
+            ("REALTIME", realtime_active, "#00FFCC"),
+            ("BATCH", batch_active, "#FFB347"),
+        ]
+
+    def _compute_vram_segments(self) -> List[Tuple[str, int, str]]:
+        total = self.safe_vram_budget_mb
+        usage = max(0, min(self.usage_mb, total))
+
+        os_reserved = max(0, min(self.os_reserved_mb, total))
+        ai_usage = max(0, usage - os_reserved)
+
+        elysium_mb = 0
+        genesis_mb = 0
+        for meta in self.model_residency:
+            target = str(meta.get("target", "gpu")).lower()
+            if target != "gpu":
+                continue
+
+            footprint = int(meta.get("footprint_mb", 0) or 0)
+            lane = str(meta.get("lane", "batch")).lower()
+            if lane == "realtime":
+                elysium_mb += max(0, footprint)
+            else:
+                genesis_mb += max(0, footprint)
+
+        modeled_usage = elysium_mb + genesis_mb
+        if modeled_usage <= 0 and ai_usage > 0:
+            genesis_mb = ai_usage
+        elif modeled_usage > ai_usage > 0:
+            scale = float(ai_usage) / float(modeled_usage)
+            elysium_mb = int(round(elysium_mb * scale))
+            genesis_mb = max(0, ai_usage - elysium_mb)
+
+        free_mb = max(0, total - os_reserved - elysium_mb - genesis_mb)
+
+        return [
+            ("OS RESERVED", os_reserved, "#3A3A3A"),
+            ("ELYSIUM", max(0, elysium_mb), "#00FFCC"),
+            ("GENESIS", max(0, genesis_mb), "#4DA3FF"),
+            ("FREE BUFFER", free_mb, "#181818"),
+        ]
+
+    def paintEvent(self, _event):  # type: ignore[override]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        painter.fillRect(self.rect(), QColor("#0A0A0A"))
+
+        margin = 14
+        width = max(10, self.width() - (margin * 2))
+
+        title_font = QFont("Consolas", 10)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(QColor("#E0E0E0"))
+        painter.drawText(margin, 20, "SOVEREIGN OCCUPANCY MAP")
+
+        subtitle_font = QFont("Consolas", 8)
+        painter.setFont(subtitle_font)
+        painter.setPen(QColor("#A0A0A0"))
+        painter.drawText(
+            margin,
+            36,
+            f"VRAM RISK: {self.risk_name} | USAGE: {self.usage_mb}MB / {self.safe_vram_budget_mb}MB",
+        )
+
+        bar_y = 46
+        bar_h = 24
+        bar_rect = QRectF(float(margin), float(bar_y), float(width), float(bar_h))
+        painter.setPen(QPen(QColor("#2A2A2A"), 1.0))
+        painter.setBrush(QColor("#101010"))
+        painter.drawRoundedRect(bar_rect, 4.0, 4.0)
+
+        segments = self._compute_vram_segments()
+        total = float(self.safe_vram_budget_mb)
+        draw_x = float(margin)
+        for label, size_mb, color in segments:
+            if size_mb <= 0:
+                continue
+            seg_w = (float(size_mb) / total) * float(width)
+            if seg_w <= 0.75:
+                continue
+            seg_rect = QRectF(draw_x, float(bar_y), seg_w, float(bar_h))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(seg_rect, 3.5, 3.5)
+            draw_x += seg_w
+
+        legend_y = bar_y + bar_h + 18
+        legend_x = margin
+        for label, size_mb, color in segments:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawRect(legend_x, legend_y - 8, 10, 10)
+            painter.setPen(QColor("#CFCFCF"))
+            painter.drawText(legend_x + 15, legend_y, f"{label} {size_mb}MB")
+            legend_x += 165
+
+        bus_label_y = legend_y + 24
+        painter.setPen(QColor("#8F8F8F"))
+        painter.drawText(margin, bus_label_y, "MODEL BUS")
+
+        bus_y = bus_label_y + 8
+        bus_h = 20
+        bus_gap = 10
+        bus_w = max(96, int((width - bus_gap) / 2))
+        for idx, (label, active, color) in enumerate(self._compute_model_bus_segments()):
+            x = margin + idx * (bus_w + bus_gap)
+            fill_color = QColor(color) if active else QColor("#161616")
+            if active and self.pulse_on:
+                fill_color = fill_color.lighter(115)
+            border_color = QColor(color) if active else QColor("#2A2A2A")
+            text_color = QColor("#050505") if active else QColor("#696969")
+
+            painter.setPen(QPen(border_color, 1.0))
+            painter.setBrush(fill_color)
+            painter.drawRoundedRect(QRectF(float(x), float(bus_y), float(bus_w), float(bus_h)), 4.0, 4.0)
+            painter.setPen(text_color)
+            painter.drawText(
+                QRectF(float(x), float(bus_y), float(bus_w), float(bus_h)),
+                Qt.AlignmentFlag.AlignCenter,
+                label,
+            )
+
+        grid_top = bus_y + bus_h + 28
+        block_gap = 8
+        block_w = max(24, int((width - (block_gap * 7)) / 8))
+        block_h = 34
+
+        painter.setPen(QColor("#8F8F8F"))
+        painter.drawText(margin, grid_top - 6, "CCD0 (0-7) - REALTIME")
+        painter.drawText(margin, grid_top + block_h + 22, "CCD1 (8-15) - BACKGROUND")
+
+        for idx in range(16):
+            row = 0 if idx < 8 else 1
+            col = idx if idx < 8 else idx - 8
+            x = margin + col * (block_w + block_gap)
+            y = grid_top + row * (block_h + 28)
+
+            usage = max(0.0, min(100.0, float(self.cores[idx])))
+            active = bool(self.active[idx] or usage >= 12.0)
+            pulse_boost = 35 if self.pulse_on and active else 0
+
+            if idx < 8:
+                base = QColor(0, 96, 90)
+                glow = QColor(0, min(255, 170 + pulse_boost), min(255, 150 + pulse_boost))
+            else:
+                base = QColor(86, 58, 20)
+                glow = QColor(min(255, 180 + pulse_boost), min(255, 132 + pulse_boost), 71)
+
+            fill = glow if active else base
+            outline = QColor("#303030")
+
+            painter.setPen(QPen(outline, 1.0))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(QRectF(float(x), float(y), float(block_w), float(block_h)), 4.0, 4.0)
+
+            painter.setPen(QColor("#0A0A0A") if active else QColor("#E0E0E0"))
+            painter.setFont(QFont("Consolas", 7))
+            painter.drawText(
+                QRectF(float(x), float(y), float(block_w), float(block_h)),
+                Qt.AlignmentFlag.AlignCenter,
+                f"{idx}\n{usage:.0f}%",
+            )
+
+
+class CommandDrawer(QFrame):
+    """Collapsible command overlay for manual hardware control commands."""
+
+    command_submitted = Signal(str, object)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("CommandDrawer")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet(
+            """
+            QFrame#CommandDrawer {
+                background-color: rgba(10, 10, 10, 238);
+                border: 1px solid #00FFCC;
+                border-radius: 6px;
+            }
+            QLabel {
+                color: #00FFCC;
+                font-family: Consolas;
+                font-size: 10px;
+            }
+            QLineEdit {
+                background-color: #050505;
+                color: #E0E0E0;
+                border: 1px solid #1D1D1D;
+                padding: 6px;
+                font-family: Consolas;
+                font-size: 11px;
+            }
+            """
+        )
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
+
+        title = QLabel("SYSTEM CONSOLE", self)
+        layout.addWidget(title)
+
+        hint = QLabel("/flush   /shift   /stats   /agent   /synthesize   /critique   /research", self)
+        hint.setStyleSheet("color: #B0B0B0; font-family: Consolas; font-size: 9px;")
+        layout.addWidget(hint)
+
+        self.command_input = QLineEdit(self)
+        self.command_input.setPlaceholderText("Type command (/synthesize, /critique, /research, /agent) and press Enter")
+        self.command_input.returnPressed.connect(self._submit)
+        layout.addWidget(self.command_input)
+
+        self.hide()
+
+    def toggle(self):
+        if self.isVisible():
+            self.hide()
+            return
+        self.show()
+        self.raise_()
+        self.command_input.setFocus()
+
+    def _parse_command(self, raw: str) -> Tuple[str, Any]:
+        text = raw.strip()
+        if not text:
+            return "", ""
+
+        if not text.startswith("/"):
+            text = f"/{text}"
+
+        pieces = text.split(maxsplit=1)
+        cmd = pieces[0]
+        if len(pieces) == 1:
+            return cmd, ""
+
+        arg_text = pieces[1].strip()
+        if (arg_text.startswith("{") and arg_text.endswith("}")) or (
+            arg_text.startswith("[") and arg_text.endswith("]")
+        ):
+            try:
+                return cmd, json.loads(arg_text)
+            except Exception:
+                return cmd, arg_text
+
+        return cmd, arg_text
+
+    def _submit(self):
+        raw = self.command_input.text()
+        cmd, args = self._parse_command(raw)
+        if not cmd:
+            return
+        self.command_submitted.emit(cmd, args)
+        self.command_input.clear()
+        self.hide()
+
+
+class GenesisWindow(QMainWindow):
+    """Clinical Genesis workspace frame with occupancy map and command console."""
+
+    lore_results_ready = Signal(object)
+
+    SAFE_VRAM_BUDGET_MB = 11488
+    AUTOSAVE_IDLE_MS = 3000
+    LORE_RADAR_IDLE_MS = 520
+    DIRECTOR_IDLE_SIGNAL_MS = 1200
+    TYPING_EVENT_MIN_INTERVAL_SEC = 0.35
+    TELEMETRY_IDLE_POLL_MS = 200
+    TELEMETRY_BATCH_POLL_MS = 100
+    WORKSPACE_DIR = Path("C:/Jarvis/workspace")
+    DEFAULT_WORKSPACE_PATH = WORKSPACE_DIR / "genesis_workspace.md"
+    WORKSPACE_DOC_KEY = "genesis_workspace_main"
+
+    def __init__(self):
+        super().__init__()
+
+        # Hardware Integrity: pin GUI thread to CCD0 physical realtime lane.
+        self.ui_thread_pinned = bool(affinity.enforce_physical_gold_lane())
+
+        self.watcher: Optional[TelemetryWatcher] = None
+        self._arbiter_started_by_window = False
+        self._command_orchestrator_started_by_window = False
+        self._director_started_by_window = False
+        self._dirty = False
+        self._last_save_ts = 0.0
+
+        self._lore_radar_seq = 0
+        self._manual_search_seq = 0
+        self._latest_radar_query = ""
+        self._last_typing_event_ts = 0.0
+
+        self._agent_pulse_on = True
+        self._agent_states: Dict[str, str] = {
+            "librarian": "HIBERNATING",
+            "critic": "HIBERNATING",
+            "researcher": "HIBERNATING",
+        }
+        self._agent_status_widgets: Dict[str, Dict[str, QLabel]] = {}
+
+        self._ensure_workspace_schema()
+
+        self.setWindowTitle("Jarvis 2.0 | Genesis Chamber")
+        self.resize(1480, 920)
+        self.setStyleSheet(
+            """
+            QMainWindow {
+                background-color: #0A0A0A;
+                color: #E0E0E0;
+                font-family: Consolas, 'Courier New', monospace;
+            }
+            QPlainTextEdit {
+                background-color: #0A0A0A;
+                color: #E0E0E0;
+                border: 1px solid #1F1F1F;
+                selection-background-color: #00FFCC;
+                selection-color: #0A0A0A;
+                font-size: 12px;
+            }
+            QStatusBar {
+                background-color: #0F0F0F;
+                color: #00FFCC;
+                border-top: 1px solid #1F1F1F;
+            }
+            QLabel {
+                color: #00FFCC;
+            }
+            """
+        )
+
+        self._init_ui()
+        self.lore_results_ready.connect(self._apply_lore_results)
+        self._init_timers()
+        self._load_workspace_state()
+        self._init_telemetry()
+
+    def _ensure_workspace_schema(self):
+        self.WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            umb.execute_read(
+                """
+                CREATE TABLE IF NOT EXISTS workspace_documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_key TEXT NOT NULL UNIQUE,
+                    file_path TEXT NOT NULL,
+                    checksum TEXT,
+                    content TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            columns = umb.execute_read("PRAGMA table_info(workspace_documents)")
+            col_names = {str(row["name"]) for row in columns}
+            if "checksum" not in col_names:
+                umb.commit_async("ALTER TABLE workspace_documents ADD COLUMN checksum TEXT")
+
+            umb.execute_read(
+                """
+                CREATE INDEX IF NOT EXISTS idx_workspace_updated_at
+                ON workspace_documents(updated_at)
+                """
+            )
+        except Exception as exc:
+            logger.warning("Workspace schema ensure failed: %s", exc)
+
+    def _build_lore_sidebar(self, parent: QWidget) -> QFrame:
+        sidebar = QFrame(parent)
+        sidebar.setObjectName("LoreSidebar")
+        sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        sidebar.setMinimumWidth(320)
+        sidebar.setMaximumWidth(460)
+        sidebar.setStyleSheet(
+            """
+            QFrame#LoreSidebar {
+                background-color: #090D12;
+                border: 1px solid #1A2A33;
+                border-radius: 6px;
+            }
+            QFrame#LoreSidebar QLabel {
+                color: #7CE4FF;
+                font-family: Consolas;
+            }
+            QFrame#LoreSidebar QLineEdit {
+                background-color: #06090D;
+                color: #E0E0E0;
+                border: 1px solid #1B3138;
+                padding: 6px;
+                font-family: Consolas;
+                font-size: 11px;
+            }
+            QFrame#LoreSidebar QPlainTextEdit {
+                background-color: #05070A;
+                color: #DCE8EF;
+                border: 1px solid #16252B;
+                font-family: Consolas;
+                font-size: 11px;
+            }
+            QFrame#LoreRadarView {
+                background-color: #0A0A0A;
+                border: 1px solid #00FFCC;
+                border-radius: 0px;
+            }
+            QLabel#LoreRadarStatus {
+                color: #9BD8CB;
+                font-family: Consolas;
+                font-size: 10px;
+                background: transparent;
+            }
+            QScrollArea#RadarNodeScroll {
+                background-color: #0A0A0A;
+                border: 0px;
+            }
+            QScrollArea#RadarNodeScroll > QWidget > QWidget {
+                background: #0A0A0A;
+            }
+            QPushButton#LoreRadarNode {
+                background-color: #0A0A0A;
+                color: #D7FFF6;
+                border: 1px solid #00FFCC;
+                border-radius: 0px;
+                padding: 4px 7px;
+                text-align: left;
+                font-family: Consolas;
+                font-size: 10px;
+            }
+            QPushButton#LoreRadarNode:hover {
+                background-color: #071614;
+                color: #F2FFFC;
+                border: 1px solid #00FFCC;
+            }
+            QPushButton#LoreRadarNode:pressed {
+                background-color: #0C2420;
+            }
+            QToolTip {
+                background-color: #0A0A0A;
+                color: #E4FFFA;
+                border: 1px solid #00FFCC;
+                padding: 6px;
+                font-family: Consolas;
+                font-size: 10px;
+            }
+            QFrame#AgentActivityPanel {
+                background-color: #05080C;
+                border: 1px solid #203743;
+                border-radius: 5px;
+            }
+            QFrame#AgentRow {
+                background-color: transparent;
+                border: 0px;
+            }
+            """
+        )
+
+        layout = QVBoxLayout(sidebar)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        title = QLabel("LORE RADAR", sidebar)
+        title.setStyleSheet("font-size: 12px; font-weight: 700; color: #7CE4FF;")
+        layout.addWidget(title)
+
+        hint = QLabel("Semantic retrieval from local UMB vectors", sidebar)
+        hint.setStyleSheet("font-size: 9px; color: #8CA6B2;")
+        layout.addWidget(hint)
+
+        self.lore_query_input = QLineEdit(sidebar)
+        self.lore_query_input.setPlaceholderText("Manual query (press Enter)")
+        self.lore_query_input.returnPressed.connect(self._on_manual_lore_query)
+        layout.addWidget(self.lore_query_input)
+
+        manual_label = QLabel("QUERY RESULTS", sidebar)
+        manual_label.setStyleSheet("font-size: 10px; font-weight: 700; color: #6ED3FF;")
+        layout.addWidget(manual_label)
+
+        self.manual_lore_results = QPlainTextEdit(sidebar)
+        self.manual_lore_results.setReadOnly(True)
+        self.manual_lore_results.setPlaceholderText("Manual lore scans and swarm reports will appear here.")
+        self.manual_lore_results.setMinimumHeight(180)
+        layout.addWidget(self.manual_lore_results)
+
+        radar_label = QLabel("CURRENT PARAGRAPH", sidebar)
+        radar_label.setStyleSheet("font-size: 10px; font-weight: 700; color: #6ED3FF;")
+        layout.addWidget(radar_label)
+
+        self.lore_radar_results = LoreRadarView(sidebar)
+        self.lore_radar_results.setPlaceholderText("Live radar will track your active paragraph.")
+        self.lore_radar_results.node_activated.connect(self._insert_lore_radar_content)
+        layout.addWidget(self.lore_radar_results, 1)
+
+        activity_label = QLabel("AGENT ACTIVITY", sidebar)
+        activity_label.setStyleSheet("font-size: 10px; font-weight: 700; color: #6ED3FF;")
+        layout.addWidget(activity_label)
+
+        self.agent_activity_panel = QFrame(sidebar)
+        self.agent_activity_panel.setObjectName("AgentActivityPanel")
+        panel_layout = QVBoxLayout(self.agent_activity_panel)
+        panel_layout.setContentsMargins(8, 8, 8, 8)
+        panel_layout.setSpacing(6)
+
+        self.agent_activity_summary = QLabel("Swarm hibernating", self.agent_activity_panel)
+        self.agent_activity_summary.setStyleSheet("font-size: 9px; color: #6E8794;")
+        panel_layout.addWidget(self.agent_activity_summary)
+
+        for agent_key, icon, title_text in (
+            ("librarian", "\U0001F4D6", "Librarian"),
+            ("critic", "\u2696", "Critic"),
+            ("researcher", "\U0001F50E", "Researcher"),
+        ):
+            row = QFrame(self.agent_activity_panel)
+            row.setObjectName("AgentRow")
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(6)
+
+            icon_label = QLabel(icon, row)
+            icon_label.setFixedWidth(20)
+            icon_label.setStyleSheet("font-size: 12px; color: #5B7382;")
+            row_layout.addWidget(icon_label)
+
+            name_label = QLabel(title_text, row)
+            name_label.setStyleSheet("font-size: 10px; color: #AEC3CE;")
+            row_layout.addWidget(name_label, 1)
+
+            state_label = QLabel("HIBERNATING", row)
+            state_label.setStyleSheet(
+                "background-color: #0C1217;"
+                "color: #8FA5B1;"
+                "border: 1px solid #1E2B34;"
+                "border-radius: 4px;"
+                "padding: 2px 6px;"
+                "font-size: 9px;"
+                "font-weight: 700;"
+            )
+            row_layout.addWidget(state_label)
+
+            self._agent_status_widgets[agent_key] = {
+                "icon": icon_label,
+                "name": name_label,
+                "state": state_label,
+            }
+            panel_layout.addWidget(row)
+
+        layout.addWidget(self.agent_activity_panel)
+
+        self.lore_engine_label = QLabel("ENGINE: BOOTING", sidebar)
+        self.lore_engine_label.setStyleSheet("font-size: 9px; color: #7F9BA8;")
+        layout.addWidget(self.lore_engine_label)
+
+        return sidebar
+
+    def _init_ui(self):
+        root = QWidget(self)
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(14, 12, 14, 12)
+        shell.setSpacing(10)
+
+        left_panel = QWidget(root)
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
+
+        self.occupancy_map = HardwareOccupancyMap(
+            safe_vram_budget_mb=self.SAFE_VRAM_BUDGET_MB,
+            parent=left_panel,
+        )
+        left_layout.addWidget(self.occupancy_map)
+
+        self.workspace_editor = QPlainTextEdit(left_panel)
+        self.workspace_editor.setPlaceholderText(
+            "Genesis Workspace (3s idle autosave with checksum).\n"
+            "Use Ctrl+` for System Console (/flush, /shift, /stats, /synthesize, /critique, /research)."
+        )
+        left_layout.addWidget(self.workspace_editor, 1)
+
+        shell.addWidget(left_panel, 3)
+
+        self.lore_sidebar = self._build_lore_sidebar(root)
+        shell.addWidget(self.lore_sidebar, 1)
+
+        self.setCentralWidget(root)
+
+        status = QStatusBar(self)
+        self.setStatusBar(status)
+
+        self.affinity_label = QLabel(
+            "CCD0 LOCKED" if self.ui_thread_pinned else "CCD0 UNLOCKED",
+            self,
+        )
+        self.affinity_label.setStyleSheet(
+            "color: #00FFCC; font-weight: 700;"
+            if self.ui_thread_pinned
+            else "color: #FF6B6B; font-weight: 700;"
+        )
+        status.addPermanentWidget(self.affinity_label)
+
+        self.save_label = QLabel("UNSAVED", self)
+        self.save_label.setStyleSheet("color: #FFD166; font-weight: 700;")
+        status.addPermanentWidget(self.save_label)
+
+        self.core_label = QLabel("CCD0 0% | CCD1 0%", self)
+        self.core_label.setStyleSheet("color: #A0A0A0; font-weight: 600;")
+        status.addPermanentWidget(self.core_label)
+
+        status.showMessage("GENESIS ONLINE | Occupancy map and Lore Radar active")
+
+        self.command_drawer = CommandDrawer(self)
+        self.command_drawer.command_submitted.connect(self._on_command_submitted)
+
+        self.command_toggle_shortcut = QShortcut(QKeySequence("Ctrl+`"), self)
+        self.command_toggle_shortcut.activated.connect(self.command_drawer.toggle)
+
+        self.command_escape_shortcut = QShortcut(QKeySequence("Escape"), self.command_drawer)
+        self.command_escape_shortcut.activated.connect(self.command_drawer.hide)
+
+        self.lore_engine_label.setText(
+            f"ENGINE: {vector_engine.engine_kind.upper()} | INDEX: {vector_engine.index_size}"
+        )
+        self._render_agent_activity()
+
+    def _init_timers(self):
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.setSingleShot(True)
+        self.autosave_timer.setInterval(self.AUTOSAVE_IDLE_MS)
+        self.autosave_timer.timeout.connect(self._autosave_workspace)
+
+        self.idle_emit_timer = QTimer(self)
+        self.idle_emit_timer.setSingleShot(True)
+        self.idle_emit_timer.setInterval(self.DIRECTOR_IDLE_SIGNAL_MS)
+        self.idle_emit_timer.timeout.connect(self._emit_idle_state)
+
+        self.workspace_editor.textChanged.connect(self._on_editor_text_changed)
+        self.workspace_editor.cursorPositionChanged.connect(self._schedule_lore_radar_refresh)
+
+        self.lore_radar_timer = QTimer(self)
+        self.lore_radar_timer.setSingleShot(True)
+        self.lore_radar_timer.setInterval(self.LORE_RADAR_IDLE_MS)
+        self.lore_radar_timer.timeout.connect(self._refresh_lore_radar)
+
+        self.model_poll_timer = QTimer(self)
+        self.model_poll_timer.setInterval(250)
+        self.model_poll_timer.timeout.connect(self._refresh_model_residency)
+        self.model_poll_timer.start()
+
+        self.agent_pulse_timer = QTimer(self)
+        self.agent_pulse_timer.setInterval(320)
+        self.agent_pulse_timer.timeout.connect(self._advance_agent_pulse)
+        self.agent_pulse_timer.start()
+
+    def _load_workspace_state(self):
+        content = ""
+
+        if self.DEFAULT_WORKSPACE_PATH.exists():
+            try:
+                content = self.DEFAULT_WORKSPACE_PATH.read_text(encoding="utf-8")
+            except Exception as exc:
+                logger.warning("Workspace file load failed: %s", exc)
+
+        if not content:
+            try:
+                rows = umb.execute_read(
+                    """
+                    SELECT content
+                    FROM workspace_documents
+                    WHERE doc_key = ?
+                    LIMIT 1
+                    """,
+                    (self.WORKSPACE_DOC_KEY,),
+                )
+                if rows:
+                    content = str(rows[0]["content"] or "")
+            except Exception as exc:
+                logger.debug("Workspace DB load fault: %s", exc)
+
+        if content:
+            self.workspace_editor.blockSignals(True)
+            self.workspace_editor.setPlainText(content)
+            self.workspace_editor.blockSignals(False)
+
+        self._dirty = False
+        self._set_saved_label(saved=True)
+        self._schedule_lore_radar_refresh()
+
+    def _set_saved_label(self, saved: bool):
+        if saved:
+            self.save_label.setText("SAVED")
+            self.save_label.setStyleSheet("color: #00FFCC; font-weight: 700;")
+        else:
+            self.save_label.setText("UNSAVED")
+            self.save_label.setStyleSheet("color: #FFD166; font-weight: 700;")
+
+    def _init_telemetry(self):
+        try:
+            arbiter.start()
+            self._arbiter_started_by_window = True
+        except Exception as exc:
+            logger.warning("Failed to start VRAM arbiter for Genesis frame: %s", exc)
+
+        try:
+            command_orchestrator.start()
+            self._command_orchestrator_started_by_window = True
+        except Exception as exc:
+            logger.warning("Failed to start command orchestrator: %s", exc)
+
+        try:
+            director.start()
+            self._director_started_by_window = True
+        except Exception as exc:
+            logger.warning("Failed to start Director: %s", exc)
+
+        self.watcher = TelemetryWatcher(poll_interval_ms=self.TELEMETRY_IDLE_POLL_MS, parent=self)
+        self.watcher.vram_update.connect(self._update_vram_status)
+        self.watcher.core_update.connect(self._update_core_status)
+        self.watcher.agent_state_change.connect(self._handle_agent_state_change)
+        self.watcher.event_logged.connect(self._handle_system_event)
+        self.watcher.start()
+
+    @staticmethod
+    def _decode_event_payload(payload: str) -> Dict[str, Any]:
+        raw = str(payload or "").strip()
+        if not raw:
+            return {}
+        try:
+            decoded = json.loads(raw)
+            return decoded if isinstance(decoded, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _is_agent_active_state(state: str) -> bool:
+        return str(state or "").upper() in {"THINKING", "INDEXING"}
+
+    def _render_agent_activity(self):
+        active_agents: List[str] = []
+
+        for agent_key, widget_map in dict(self._agent_status_widgets).items():
+            state = str(self._agent_states.get(agent_key, "HIBERNATING")).upper()
+            is_active = self._is_agent_active_state(state)
+            if is_active:
+                active_agents.append(agent_key)
+
+            pulse_color = "#FFB347" if self._agent_pulse_on else "#E3A44A"
+            icon_color = pulse_color if is_active else "#696969"
+            name_color = "#FFD4A1" if is_active else "#B8B8B8"
+
+            state_bg = "#2E1D08" if is_active else "#111111"
+            state_fg = pulse_color if is_active else "#696969"
+            state_border = "#FFB347" if is_active else "#3A3A3A"
+
+            icon_label = widget_map["icon"]
+            icon_label.setStyleSheet(f"font-size: 12px; color: {icon_color};")
+
+            name_label = widget_map["name"]
+            name_label.setStyleSheet(f"font-size: 10px; color: {name_color};")
+
+            state_label = widget_map["state"]
+            state_label.setText(state)
+            state_label.setStyleSheet(
+                f"background-color: {state_bg};"
+                f"color: {state_fg};"
+                f"border: 1px solid {state_border};"
+                "border-radius: 4px;"
+                "padding: 2px 6px;"
+                "font-size: 9px;"
+                "font-weight: 700;"
+            )
+
+        if active_agents:
+            names = ", ".join(agent.title() for agent in active_agents)
+            summary_color = "#FFB347" if self._agent_pulse_on else "#E3A44A"
+            summary = f"CCD1 active: {names}"
+        else:
+            summary_color = "#696969"
+            summary = "Swarm hibernating"
+
+        self.agent_activity_summary.setText(summary)
+        self.agent_activity_summary.setStyleSheet(f"font-size: 9px; color: {summary_color};")
+
+    def _update_agent_states(self, states: Dict[str, Any]):
+        for key in ("librarian", "critic", "researcher"):
+            if key in states:
+                self._agent_states[key] = str(states.get(key) or "HIBERNATING").upper()
+        self._render_agent_activity()
+
+    def _advance_agent_pulse(self):
+        self._agent_pulse_on = not self._agent_pulse_on
+        self._render_agent_activity()
+
+    def _handle_agent_state_change(self, data: Dict[str, Any]):
+        if not isinstance(data, dict):
+            return
+
+        states = data.get("states", {})
+        if isinstance(states, dict):
+            self._update_agent_states(states)
+
+        agent = str(data.get("active_agent") or data.get("agent") or "").strip().lower()
+        detail = str(data.get("detail") or "").strip()
+        if agent:
+            lane_label = str(data.get("ccd") or "CCD1").upper()
+            fallback_state = self._agent_states.get(agent, "HIBERNATING")
+            self.statusBar().showMessage(
+                f"{lane_label} {agent.upper()}: {detail or fallback_state}"
+            )
+
+    def _refresh_lore_after_fold(self, label: str, data: Dict[str, Any]):
+        created = int(data.get("created", 0) or 0)
+        self._latest_radar_query = ""
+        self._refresh_model_residency()
+        self._schedule_lore_radar_refresh()
+        self.statusBar().showMessage(f"{label}: {created} invariant node(s) indexed")
+
+    def _set_telemetry_poll_rate(self, batch_active: bool):
+        if self.watcher is None:
+            return
+        self.watcher.poll_interval_ms = (
+            self.TELEMETRY_BATCH_POLL_MS if batch_active else self.TELEMETRY_IDLE_POLL_MS
+        )
+    def _handle_system_event(self, event_type: str, payload: str):
+        data = self._decode_event_payload(payload)
+
+        if event_type == "UI_COMMAND_RESULT":
+            message = str(data.get("message", payload) if data else payload)
+            self.statusBar().showMessage(f"COMMAND RESULT: {message}")
+            return
+
+        if event_type == "AGENT_STATE_CHANGE":
+            return
+
+        if event_type == "AGENT_ACTIVITY":
+            if str(data.get("ccd") or "").upper() == "CCD1" and "batch_model_key" in data:
+                return
+            self._handle_agent_state_change(data)
+            return
+
+        if event_type == "DIRECTOR_BATCH_STATE":
+            state = str(data.get("state") or "").strip().lower()
+            batch_active = state in {"batch", "acquiring", "active"}
+            self.occupancy_map.set_batch_lease_active(batch_active)
+            self._set_telemetry_poll_rate(batch_active)
+            if state in {"active", "released", "denied"}:
+                self._refresh_model_residency()
+            return
+
+        if event_type == "CONTEXT_FOLD_COMPLETED":
+            self._refresh_lore_after_fold("CONTEXT FOLD", data)
+            return
+
+        if event_type == "LIVE_SYNTHESIS_COMPLETED":
+            self._refresh_lore_after_fold("LIVE SYNTHESIS", data)
+            return
+
+        if event_type == "DIRECTOR_CRITIC_RESULT":
+            self._render_swarm_result("critic", data)
+            return
+
+        if event_type == "DIRECTOR_RESEARCH_RESULT":
+            self._render_swarm_result("researcher", data)
+            return
+
+        if event_type == "DIRECTOR_STATUS":
+            state = str(data.get("state") or "unknown").upper()
+            detail = str(data.get("detail") or "").strip()
+            suffix = f" | {detail}" if detail else ""
+            self.statusBar().showMessage(f"DIRECTOR: {state}{suffix}")
+
+    def _on_editor_text_changed(self):
+        self._dirty = True
+        self._set_saved_label(saved=False)
+        self.autosave_timer.start()
+        self._schedule_lore_radar_refresh()
+
+        now = time.time()
+        if (now - self._last_typing_event_ts) >= self.TYPING_EVENT_MIN_INTERVAL_SEC:
+            umb.log_event(
+                "USER_TYPING",
+                {
+                    "doc_key": self.WORKSPACE_DOC_KEY,
+                    "timestamp": now,
+                },
+            )
+            self._last_typing_event_ts = now
+
+        if hasattr(self, "idle_emit_timer"):
+            self.idle_emit_timer.start()
+
+    def _emit_idle_state(self):
+        umb.log_event(
+            "IDLE",
+            {
+                "doc_key": self.WORKSPACE_DOC_KEY,
+                "timestamp": time.time(),
+            },
+        )
+
+    def _compute_checksum(self, content: str) -> str:
+        return hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
+
+    def _autosave_workspace(self):
+        if not self._dirty:
+            return
+        if getattr(self.occupancy_map, "batch_lease_active", False):
+            self.autosave_timer.start(max(1200, int(self.AUTOSAVE_IDLE_MS)))
+            return
+
+        content = self.workspace_editor.toPlainText()
+        checksum = self._compute_checksum(content)
+        now = time.time()
+
+        try:
+            self.DEFAULT_WORKSPACE_PATH.write_text(content, encoding="utf-8")
+        except Exception as exc:
+            logger.warning("Workspace file autosave failed: %s", exc)
+
+        umb.commit_async(
+            """
+            INSERT INTO workspace_documents (doc_key, file_path, checksum, content, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(doc_key) DO UPDATE SET
+                file_path=excluded.file_path,
+                checksum=excluded.checksum,
+                content=excluded.content,
+                updated_at=excluded.updated_at
+            """,
+            (
+                self.WORKSPACE_DOC_KEY,
+                str(self.DEFAULT_WORKSPACE_PATH),
+                checksum,
+                content,
+                now,
+            ),
+        )
+
+        umb.log_event(
+            "WORKSPACE_AUTOSAVE",
+            {
+                "doc_key": self.WORKSPACE_DOC_KEY,
+                "path": str(self.DEFAULT_WORKSPACE_PATH),
+                "checksum": checksum,
+                "chars": len(content),
+                "timestamp": now,
+            },
+        )
+
+        self._dirty = False
+        self._last_save_ts = now
+        self._set_saved_label(saved=True)
+        self.statusBar().showMessage(
+            f"WORKSPACE SAVED | {len(content)} chars | {time.strftime('%H:%M:%S')}"
+        )
+
+    def _on_manual_lore_query(self):
+        query = self.lore_query_input.text().strip()
+        if not query:
+            return
+
+        self._manual_search_seq += 1
+        seq = self._manual_search_seq
+        self.manual_lore_results.setPlainText("Scanning lore vectors...")
+        self._dispatch_lore_search(query=query, top_k=5, target="manual", seq=seq)
+
+    def _schedule_lore_radar_refresh(self):
+        if getattr(self.occupancy_map, "batch_lease_active", False):
+            return
+        if hasattr(self, "lore_radar_timer"):
+            self.lore_radar_timer.start()
+
+    def _extract_active_paragraph(self) -> str:
+        full = self.workspace_editor.toPlainText()
+        if not full.strip():
+            return ""
+
+        cursor = self.workspace_editor.textCursor()
+        pos = int(cursor.position())
+
+        left = full.rfind("\n\n", 0, pos)
+        right = full.find("\n\n", pos)
+
+        start = 0 if left < 0 else left + 2
+        end = len(full) if right < 0 else right
+
+        paragraph = full[start:end].strip()
+        if paragraph:
+            return paragraph
+
+        return str(cursor.block().text() or "").strip()
+
+    def _refresh_lore_radar(self):
+        paragraph = self._extract_active_paragraph()
+        if not paragraph:
+            self.lore_radar_results.setPlainText("No active paragraph to scan.")
+            return
+
+        query = paragraph[:900]
+        if query == self._latest_radar_query:
+            return
+
+        self._latest_radar_query = query
+        self._lore_radar_seq += 1
+        seq = self._lore_radar_seq
+
+        self.lore_radar_results.setPlainText("Scanning semantic lore graph...")
+        self._dispatch_lore_search(query=query, top_k=3, target="radar", seq=seq)
+
+    def _dispatch_lore_search(self, query: str, top_k: int, target: str, seq: int):
+        def worker():
+            try:
+                hits = vector_engine.search_lore(query=query, k=top_k)
+                payload: Dict[str, Any] = {
+                    "target": target,
+                    "seq": seq,
+                    "query": query,
+                    "hits": hits,
+                    "engine": vector_engine.engine_kind,
+                    "index_size": vector_engine.index_size,
+                }
+            except Exception as exc:
+                payload = {
+                    "target": target,
+                    "seq": seq,
+                    "query": query,
+                    "hits": [],
+                    "error": str(exc),
+                    "engine": vector_engine.engine_kind,
+                    "index_size": vector_engine.index_size,
+                }
+
+            self.lore_results_ready.emit(payload)
+
+        thread = threading.Thread(
+            target=worker,
+            daemon=True,
+            name=f"Lore_Search_{target}_{seq}",
+        )
+        thread.start()
+
+    def _format_lore_hits(self, hits: List[Dict[str, Any]], limit: int) -> str:
+        if not hits:
+            return "No semantic lore matches were found."
+
+        lines: List[str] = []
+        for idx, hit in enumerate(hits[:limit], start=1):
+            entity = str(hit.get("entity_name") or "Lore Node")
+            content = str(hit.get("content") or "").strip()
+            score = float(hit.get("score", 0.0) or 0.0)
+            trimmed = (content[:297] + "...") if len(content) > 300 else content
+            lines.append(f"{idx}. [{entity}] ({score:.3f})\n{trimmed}")
+
+        return "\n\n".join(lines)
+
+    @staticmethod
+    def _normalize_report_lines(value: Any, limit: int = 5) -> List[str]:
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()][:limit]
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+        return []
+
+    def _compose_research_focus_query(self, text: str) -> str:
+        seen = set()
+        proper_nouns: List[str] = []
+        for match in re.findall(r"\b[A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})*\b", str(text or "")):
+            candidate = str(match).strip()
+            lowered = candidate.lower()
+            if not candidate or lowered in seen or candidate == "Chapter":
+                continue
+            seen.add(lowered)
+            proper_nouns.append(candidate)
+            if len(proper_nouns) >= 6:
+                break
+
+        if proper_nouns:
+            return "Check lore consistency for: " + ", ".join(proper_nouns)
+
+        trimmed = " ".join(str(text or "").split()[:18]).strip()
+        return trimmed or "Inspect recent prose for lore contradictions or missing canon."
+
+    def _render_swarm_result(self, agent: str, data: Dict[str, Any]):
+        if not isinstance(data, dict):
+            return
+
+        normalized_agent = str(agent or "swarm").strip().lower()
+        title = "CRITIC REPORT" if normalized_agent == "critic" else "RESEARCHER REPORT"
+        summary = str(data.get("summary") or "").strip()
+        lines: List[str] = [title]
+        if summary:
+            lines.append(summary)
+
+        if normalized_agent == "critic":
+            sections = [
+                ("Strengths", self._normalize_report_lines(data.get("strengths"))),
+                ("Risks", self._normalize_report_lines(data.get("risks"))),
+                ("Revision Focus", self._normalize_report_lines(data.get("revision_focus"))),
+            ]
+        else:
+            lore_hits = []
+            for hit in list(data.get("related_hits") or [])[:3]:
+                if not isinstance(hit, dict):
+                    continue
+                entity = str(hit.get("entity_name") or "Lore Node")
+                content = str(hit.get("content") or "").strip()
+                lore_hits.append(f"{entity}: {content}" if content else entity)
+            sections = [
+                ("Contradictions", self._normalize_report_lines(data.get("contradictions"))),
+                ("Missing Context", self._normalize_report_lines(data.get("missing_context"))),
+                ("Follow-up Queries", self._normalize_report_lines(data.get("follow_up_queries"))),
+                ("Related Lore", lore_hits),
+            ]
+
+        for heading, items in sections:
+            if not items:
+                continue
+            lines.append("")
+            lines.append(f"{heading}:")
+            for item in items:
+                lines.append(f"- {item}")
+
+        report = "\n".join(lines).strip() or f"{title}\nNo report content returned."
+        self.manual_lore_results.setPlainText(report)
+        scroll_bar = self.manual_lore_results.verticalScrollBar()
+        if scroll_bar is not None:
+            scroll_bar.setValue(0)
+        self.statusBar().showMessage(f"{title}: synced to swarm panel")
+
+    def _insert_lore_radar_content(self, content: str):
+        lore_text = str(content or "").strip()
+        if not lore_text:
+            return
+
+        self.workspace_editor.insertPlainText(lore_text)
+        self.workspace_editor.setFocus()
+        self.statusBar().showMessage("LORE RADAR: invariant inserted into workspace")
+    def _apply_lore_results(self, payload: Any):
+        if not isinstance(payload, dict):
+            return
+
+        target = str(payload.get("target") or "")
+        seq = int(payload.get("seq", 0) or 0)
+
+        if target == "radar" and seq != self._lore_radar_seq:
+            return
+        if target == "manual" and seq != self._manual_search_seq:
+            return
+
+        engine = str(payload.get("engine", "unknown")).upper()
+        index_size = int(payload.get("index_size", 0) or 0)
+        self.lore_engine_label.setText(f"ENGINE: {engine} | INDEX: {index_size}")
+
+        error = str(payload.get("error") or "").strip()
+        hit_list: List[Dict[str, Any]] = []
+        if error:
+            text = f"Vector search unavailable:\n{error}"
+        else:
+            hits = payload.get("hits")
+            hit_list = hits if isinstance(hits, list) else []
+            limit = 3 if target == "radar" else 5
+            text = self._format_lore_hits(hit_list, limit)
+
+        if target == "manual":
+            self.manual_lore_results.setPlainText(text)
+            return
+
+        if error:
+            self.lore_radar_results.setPlainText(text)
+        else:
+            self.lore_radar_results.set_hits(hit_list[:3])
+
+        if not error:
+            umb.log_event(
+                "LORE_RADAR_ANALYSIS",
+                {
+                    "target": "radar",
+                    "query": str(payload.get("query") or ""),
+                    "hits_count": len(hit_list),
+                    "top_entities": [
+                        str(hit.get("entity_name") or "")
+                        for hit in hit_list[:3]
+                    ],
+                    "timestamp": time.time(),
+                },
+            )
+
+    def _on_command_submitted(self, cmd: str, args: Any):
+        normalized = str(cmd or "").strip().lower()
+        outgoing_args = args
+        batch_commands = {"/synthesize", "synthesize", "/critique", "critique", "/research", "research"}
+        if normalized in batch_commands:
+            self.occupancy_map.set_batch_lease_active(True)
+            self._set_telemetry_poll_rate(True)
+
+        if normalized in {"/synthesize", "synthesize"}:
+            if args is None or str(args).strip() == "":
+                outgoing_args = {"text": self.workspace_editor.toPlainText()}
+            self.manual_lore_results.setPlainText("Librarian is performing live synthesis on CCD1...")
+        elif normalized in {"/critique", "critique"}:
+            focus_text = self._extract_active_paragraph() or self.workspace_editor.toPlainText().strip()
+            if isinstance(args, dict):
+                outgoing_args = dict(args)
+                if not str(outgoing_args.get("text") or "").strip():
+                    outgoing_args["text"] = focus_text
+            else:
+                raw_text = str(args or "").strip()
+                outgoing_args = {"text": raw_text or focus_text}
+            self.manual_lore_results.setPlainText("Critic is analyzing prose on CCD1...")
+        elif normalized in {"/research", "research"}:
+            focus_text = self._extract_active_paragraph() or self.workspace_editor.toPlainText().strip()
+            if isinstance(args, dict):
+                outgoing_args = dict(args)
+            else:
+                outgoing_args = {"query": str(args or "").strip()}
+            if not str(outgoing_args.get("text") or "").strip():
+                outgoing_args["text"] = focus_text
+            if not str(outgoing_args.get("query") or "").strip():
+                outgoing_args["query"] = self._compose_research_focus_query(focus_text)
+            self.manual_lore_results.setPlainText("Researcher is cross-checking lore vectors on CCD1...")
+
+        self.send_command(cmd, outgoing_args)
+
+    def send_command(self, cmd: str, args: Any = ""):
+        """UI -> Core command pipe via UMB system events."""
+        payload = {
+            "cmd": str(cmd),
+            "args": args,
+            "source": "genesis_frame",
+            "timestamp": time.time(),
+        }
+        umb.log_event("UI_COMMAND", payload)
+        self.statusBar().showMessage(f"COMMAND SENT: {cmd}")
+
+    def _refresh_model_residency(self):
+        residency: List[Dict[str, Any]] = []
+        try:
+            for model_key, meta in dict(router.loaded_models).items():
+                row = dict(meta)
+                row.setdefault("key", model_key)
+                residency.append(row)
+        except Exception:
+            residency = []
+        self.occupancy_map.set_model_residency(residency)
+
+    def _update_vram_status(self, data: Dict[str, Any]):
+        usage = int(data.get("usage_mb", 0) or 0)
+        risk = str(data.get("risk_name", "UNKNOWN")).upper()
+
+        self.occupancy_map.update_vram(data)
+
+        self.statusBar().showMessage(
+            f"VRAM STATE: {risk} | {usage}MB / {self.SAFE_VRAM_BUDGET_MB}MB"
+        )
+
+    def _update_core_status(self, data: Dict[str, Any]):
+        self.occupancy_map.update_core_activity(data)
+
+        ccd0 = float(data.get("ccd0_avg", 0.0) or 0.0)
+        ccd1 = float(data.get("ccd1_avg", 0.0) or 0.0)
+        self.core_label.setText(f"CCD0 {ccd0:.0f}% | CCD1 {ccd1:.0f}%")
+
+    def resizeEvent(self, event):  # type: ignore[override]
+        super().resizeEvent(event)
+        drawer_w = min(540, max(340, int(self.width() * 0.42)))
+        self.command_drawer.setGeometry(self.width() - drawer_w - 20, 52, drawer_w, 110)
+
+    def closeEvent(self, event: QCloseEvent):  # type: ignore[override]
+        if self.autosave_timer.isActive():
+            self.autosave_timer.stop()
+        if self.lore_radar_timer.isActive():
+            self.lore_radar_timer.stop()
+        if self.idle_emit_timer.isActive():
+            self.idle_emit_timer.stop()
+
+        self._autosave_workspace()
+
+        if self.model_poll_timer.isActive():
+            self.model_poll_timer.stop()
+        if self.agent_pulse_timer.isActive():
+            self.agent_pulse_timer.stop()
+
+        if self.watcher is not None:
+            self.watcher.stop()
+            try:
+                self.watcher.wait(1200)
+            except Exception:
+                pass
+
+        if self._arbiter_started_by_window:
+            try:
+                arbiter.stop()
+            except Exception:
+                pass
+
+        if self._command_orchestrator_started_by_window:
+            try:
+                command_orchestrator.stop()
+            except Exception:
+                pass
+
+        if self._director_started_by_window:
+            try:
+                director.stop()
+            except Exception:
+                pass
+
+        event.accept()
+
+
+def main() -> int:
+    if QApplication is None:
+        print("Genesis Frame launch failed: install PySide6 or PyQt6 in this environment.")
+        return 1
+
+    app = QApplication(sys.argv)
+    window = GenesisWindow()
+    window.show()
+    return int(app.exec())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
