@@ -37,6 +37,13 @@ class StreamBuffer(QObject):
         with self._lock:
             self._pending.clear()
 
+    def drop_stream(self, stream_key: str) -> None:
+        target = str(stream_key or "")
+        with self._lock:
+            self._pending = deque(
+                item for item in self._pending if str(item.get("stream_key") or "") != target
+            )
+
     def _push(self, payload: dict[str, Any]) -> None:
         with self._lock:
             self._sequence += 1
@@ -55,3 +62,4 @@ class StreamBuffer(QObject):
 
 
 __all__ = ["StreamBuffer"]
+

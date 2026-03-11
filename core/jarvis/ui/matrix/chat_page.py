@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import html
+import re
+
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QTextCursor
+from PyQt6.QtGui import QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -15,13 +18,14 @@ from PyQt6.QtWidgets import (
 from core.jarvis.ui.matrix.chat_controller import OmniAgentChatController
 
 
-class _ControllerBoundTranscript(QPlainTextEdit):
+class _ControllerBoundTranscript(QTextBrowser):
     def __init__(self, placeholder: str, parent: QWidget | None = None):
         super().__init__(parent)
         self._controller: OmniAgentChatController | None = None
-        self._active_stream_key: str | None = None
         self.setReadOnly(True)
         self.setPlaceholderText(placeholder)
+        self.setOpenExternalLinks(True)
+        self.setOpenLinks(False)
 
     def bind_controller(self, controller: OmniAgentChatController | None) -> None:
         if self._controller is controller:
@@ -29,62 +33,78 @@ class _ControllerBoundTranscript(QPlainTextEdit):
         if self._controller is not None:
             try:
                 self._controller.snapshot_ready.disconnect(self.apply_snapshot)
-                self._controller.operations_ready.disconnect(self.append_operations)
             except TypeError:
                 pass
         self._controller = controller
         if controller is not None:
             controller.snapshot_ready.connect(self.apply_snapshot)
-            controller.operations_ready.connect(self.append_operations)
             self.apply_snapshot(controller.snapshot())
         else:
-            self.setPlainText("")
-            self._active_stream_key = None
+            self.clear()
 
     @pyqtSlot(list)
     def apply_snapshot(self, operations: list[dict]) -> None:
-        self.setPlainText("")
-        self._active_stream_key = None
-        self._apply_operations(operations)
+        self.setHtml(self._render_snapshot(operations))
+        self.moveCursor(QTextCursor.MoveOperation.End)
+        self.ensureCursorVisible()
 
-    @pyqtSlot(list)
-    def append_operations(self, operations: list[dict]) -> None:
-        self._apply_operations(operations)
+    @classmethod
+    def _render_snapshot(cls, operations: list[dict]) -> str:
+        parts = ["<html><body>"]
+        active_stream_key: str | None = None
+        active_stream_chunks: list[str] = []
 
-    def _apply_operations(self, operations: list[dict]) -> None:
+        def flush_stream() -> None:
+            nonlocal active_stream_key, active_stream_chunks
+            if active_stream_key is None:
+                return
+            stream_text = f"[stream] {active_stream_key} | {''.join(active_stream_chunks)}"
+            parts.append(cls._plain_block(stream_text))
+            active_stream_key = None
+            active_stream_chunks = []
+
         for operation in operations:
             kind = str(operation.get("type") or "line")
             if kind == "line":
-                self._close_stream_if_needed()
-                self.appendPlainText(str(operation.get("text") or ""))
+                flush_stream()
+                parts.append(cls._plain_block(str(operation.get("text") or "")))
                 continue
             if kind == "stream_start":
-                self._move_to_end()
-                if self._active_stream_key is not None:
-                    self.insertPlainText("\n")
-                stream_key = str(operation.get("stream_key") or "")
-                self.insertPlainText(f"[stream] {stream_key} | ")
-                self._active_stream_key = stream_key
+                flush_stream()
+                active_stream_key = str(operation.get("stream_key") or "")
+                active_stream_chunks = []
                 continue
             if kind == "stream_text":
-                self._move_to_end()
-                self.insertPlainText(str(operation.get("text") or ""))
-                self.ensureCursorVisible()
+                stream_key = str(operation.get("stream_key") or "")
+                if active_stream_key != stream_key:
+                    flush_stream()
+                    active_stream_key = stream_key
+                    active_stream_chunks = []
+                active_stream_chunks.append(str(operation.get("text") or ""))
                 continue
             if kind == "stream_end":
-                self._close_stream_if_needed()
-        self.ensureCursorVisible()
+                flush_stream()
+                continue
+            if kind == "markdown":
+                flush_stream()
+                parts.append(cls._markdown_block(str(operation.get("text") or "")))
+        flush_stream()
+        parts.append("</body></html>")
+        return "".join(parts)
 
-    def _close_stream_if_needed(self) -> None:
-        if self._active_stream_key is None:
-            return
-        self._move_to_end()
-        self.insertPlainText("\n")
-        self._active_stream_key = None
+    @staticmethod
+    def _plain_block(text: str) -> str:
+        escaped = html.escape(str(text or ""))
+        return f'<div style="white-space: pre-wrap; margin: 0 0 8px 0;">{escaped}</div>'
 
-    def _move_to_end(self) -> None:
-        self.moveCursor(QTextCursor.MoveOperation.End)
-        self.ensureCursorVisible()
+    @classmethod
+    def _markdown_block(cls, markdown_text: str) -> str:
+        document = QTextDocument()
+        document.setMarkdown(str(markdown_text or ""))
+        rendered = document.toHtml()
+        match = re.search(r"<body[^>]*>(.*)</body>", rendered, flags=re.IGNORECASE | re.DOTALL)
+        body = match.group(1) if match else rendered
+        return f'<div style="margin: 0 0 8px 0;">{body}</div>'
 
 
 class OmniAgentChatPage(QWidget):
@@ -151,7 +171,7 @@ class OmniAgentChatPage(QWidget):
         if self._controller is not None:
             self._controller.add_local_note(text)
         else:
-            self.transcript.appendPlainText(f"[local] {text}")
+            self.transcript.setPlainText(f"[local] {text}")
         self.input.clear()
 
 
@@ -201,7 +221,7 @@ class OmniAgentChatDockPanel(QWidget):
         if self._controller is not None:
             self._controller.queue_user_prompt(text)
         else:
-            self.transcript.appendPlainText(f"[local] {text}")
+            self.transcript.setPlainText(f"[local] {text}")
         self.input.clear()
 
 

@@ -194,6 +194,7 @@ class OmniAgentNodePlugin(BaseNodePlugin):
         return (
             "You are Jarvis, the Matrix Omni-Agent running through the local inference router. "
             "Use the supplied context when present, avoid fabricating system state, and produce a direct answer. "
+            "To generate an image, output EXACTLY this JSON and nothing else: {\"action\": \"generate_image\", \"prompt\": \"detailed image description\"}. "
             f"Execution posture: {mode_text} Upstream context summary: {context_summary}."
         )
 
@@ -206,3 +207,4 @@ class OmniAgentNodePlugin(BaseNodePlugin):
 
 
 __all__ = ["OmniAgentNodePlugin"]
+

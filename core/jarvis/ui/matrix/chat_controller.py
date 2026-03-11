@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -116,6 +117,23 @@ class OmniAgentChatController(QObject):
             self.stream_buffer.end_stream(stream_key)
             return
 
+        render_as = str(metadata.get("render_as") or "").strip().lower()
+        if render_as == "markdown" and file_path:
+            replace_stream_key = str(metadata.get("replace_stream_key") or stream_key)
+            self._discard_stream_history(replace_stream_key)
+            markdown_text = self._read_markdown_payload(file_path, summary=summary)
+            self._append_operations(
+                [
+                    {
+                        "type": "markdown",
+                        "text": markdown_text,
+                        "stream_key": replace_stream_key,
+                        "file_path": file_path,
+                    }
+                ]
+            )
+            return
+
         operations = self._close_active_stream()
         operations.append({"type": "line", "text": f"[result] {stream_key} | {summary} | {file_path}"})
         self._append_operations(operations)
@@ -225,12 +243,27 @@ class OmniAgentChatController(QObject):
         self._active_stream_key = None
         return [operation]
 
+    def _discard_stream_history(self, stream_key: str) -> None:
+        target = str(stream_key or "").strip()
+        if not target:
+            return
+        self.stream_buffer.drop_stream(target)
+        if self._active_stream_key == target:
+            self._active_stream_key = None
+        self._history = [
+            dict(operation)
+            for operation in self._history
+            if str(operation.get("stream_key") or "") != target
+        ]
+
     def _append_operations(self, operations: list[dict[str, Any]]) -> None:
         if not operations:
+            self.snapshot_ready.emit(self.snapshot())
             return
         normalized = [dict(operation) for operation in operations]
         self._history.extend(normalized)
         self.operations_ready.emit(normalized)
+        self.snapshot_ready.emit(self.snapshot())
 
     def _bootstrap_voice_cursor(self) -> int:
         try:
@@ -264,6 +297,13 @@ class OmniAgentChatController(QObject):
         else:
             return str(payload or "").strip()
         return str(parsed.get("text") or "").strip()
+
+    @staticmethod
+    def _read_markdown_payload(file_path: str, *, summary: str) -> str:
+        try:
+            return Path(file_path).read_text(encoding="utf-8").strip()
+        except Exception:
+            return str(summary or "").strip()
 
     @staticmethod
     def _default_history() -> list[dict[str, Any]]:
