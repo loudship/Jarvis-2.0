@@ -158,23 +158,28 @@ class OmniAgentChatController(QObject):
     @pyqtSlot()
     def _poll_voice_transcriptions(self) -> None:
         try:
-            rows = umb.execute_read(
+            rows = umb.execute_write(
                 """
-                SELECT id, payload
-                FROM system_events
-                WHERE event_type = 'voice_transcription' AND id > ?
-                ORDER BY id ASC
+                UPDATE system_events
+                SET claimed_by = ?
+                WHERE event_type = 'voice_transcription'
+                  AND id > ?
+                  AND claimed_by IS NULL
+                RETURNING text_payload, id
                 """,
-                (self._last_voice_event_id,),
+                (self._ui_session_id, self._last_voice_event_id),
             )
         except Exception:
             return
 
+        max_event_id = self._last_voice_event_id
         for row in rows:
-            self._last_voice_event_id = max(self._last_voice_event_id, int(row["id"] or 0))
-            text = self._extract_voice_text(row["payload"])
+            row_id = int(row["id"] or 0)
+            max_event_id = max(max_event_id, row_id)
+            text = self._extract_voice_text(row["text_payload"])
             if text:
                 self.queue_user_prompt(text)
+        self._last_voice_event_id = max_event_id
 
     def _build_user_input_blueprint(self, prompt: str) -> dict[str, Any]:
         user_template = get_node_template("user_input")

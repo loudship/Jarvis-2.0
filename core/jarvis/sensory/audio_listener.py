@@ -63,13 +63,21 @@ class JarvisEar(threading.Thread):
         self._stop_event.set()
 
     def run(self) -> None:
+        lane_ok = bool(affinity.pin_current_thread_to_ccd1_background())
+        if not lane_ok and not self._lane_warning_emitted:
+            logger.warning("JarvisEar is running without confirmed CCD1 background affinity.")
+            self._lane_warning_emitted = True
+        try:
+            self._bootstrap_audio_device()
+        except (ImportError, RuntimeError, OSError) as exc:
+            logger.fatal("JarvisEar bootstrap failed: %s", exc)
+            self._reset_audio_stream()
+            from core.jarvis.umb.umb_daemon import umb
+
+            umb.emit_telemetry("sensory_status", "offline")
+            return
         while not self._stop_event.is_set():
-            lane_ok = bool(affinity.pin_current_thread_to_ccd1_background())
-            if not lane_ok and not self._lane_warning_emitted:
-                logger.warning("JarvisEar is running without confirmed CCD1 background affinity.")
-                self._lane_warning_emitted = True
             try:
-                self._ensure_runtime_ready()
                 stream = self._ensure_stream_open()
                 chunk = stream.read(self.chunk_size, exception_on_overflow=False)
                 self._process_chunk(chunk)
@@ -78,6 +86,10 @@ class JarvisEar(threading.Thread):
                 self._reset_audio_stream()
                 time.sleep(0.25)
         self._reset_audio_stream()
+
+    def _bootstrap_audio_device(self) -> None:
+        self._ensure_runtime_ready()
+        self._ensure_stream_open()
 
     def _ensure_runtime_ready(self) -> None:
         if self._pyaudio_module is None:

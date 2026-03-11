@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -11,6 +13,7 @@ from PyQt6.QtWidgets import QApplication
 
 from core.jarvis.ui.matrix.chat_controller import OmniAgentChatController
 from core.jarvis.ui.matrix.chat_page import OmniAgentChatDockPanel, OmniAgentChatPage
+from core.jarvis.umb.umb_daemon import UMB_Daemon
 
 
 class ChatControllerTests(unittest.TestCase):
@@ -110,10 +113,10 @@ class ChatControllerTests(unittest.TestCase):
     def test_voice_transcriptions_auto_queue_user_prompts(self) -> None:
         with mock.patch(
             "core.jarvis.ui.matrix.chat_controller.umb.execute_read",
-            side_effect=[
-                [{"max_id": 0}],
-                [{"id": 1, "payload": '{"text": "Open the matrix canvas"}'}],
-            ],
+            return_value=[{"max_id": 0}],
+        ), mock.patch(
+            "core.jarvis.ui.matrix.chat_controller.umb.execute_write",
+            return_value=[{"id": 1, "text_payload": "Open the matrix canvas"}],
         ):
             controller = OmniAgentChatController()
             requested: list[dict] = []
@@ -128,6 +131,65 @@ class ChatControllerTests(unittest.TestCase):
 
         controller.stream_buffer._timer.stop()
         controller._voice_event_timer.stop()
+
+    def test_voice_transcriptions_are_claimed_once_across_split_panes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            daemon = UMB_Daemon(db_path=str(Path(tmp_dir) / "jarvis_core.db"))
+            controller_a = None
+            controller_b = None
+            try:
+                with mock.patch("core.jarvis.ui.matrix.chat_controller.umb", daemon):
+                    controller_a = OmniAgentChatController()
+                    controller_b = OmniAgentChatController()
+                    controller_a.configure_pipeline_context(
+                        ui_session_id="ui-pane-a",
+                        heartbeat_key="matrix_ui:ui-pane-a",
+                        chat_session_id="chat-pane-a",
+                        workspace_root="C:/Jarvis",
+                    )
+                    controller_b.configure_pipeline_context(
+                        ui_session_id="ui-pane-b",
+                        heartbeat_key="matrix_ui:ui-pane-b",
+                        chat_session_id="chat-pane-b",
+                        workspace_root="C:/Jarvis",
+                    )
+                    controller_a._voice_event_timer.stop()
+                    controller_b._voice_event_timer.stop()
+
+                    requested_a: list[dict] = []
+                    requested_b: list[dict] = []
+                    controller_a.blueprint_requested.connect(requested_a.append)
+                    controller_b.blueprint_requested.connect(requested_b.append)
+
+                    daemon.log_event("voice_transcription", {"text": "Open the matrix canvas"})
+                    daemon.write_queue.join()
+
+                    controller_a._poll_voice_transcriptions()
+                    controller_b._poll_voice_transcriptions()
+                    QCoreApplication.processEvents()
+
+                    claimed_rows = daemon.execute_read(
+                        """
+                        SELECT claimed_by, text_payload
+                        FROM system_events
+                        WHERE event_type = 'voice_transcription'
+                        ORDER BY id ASC
+                        """
+                    )
+
+                total_requests = len(requested_a) + len(requested_b)
+                self.assertEqual(1, total_requests)
+                self.assertEqual(1, len(claimed_rows))
+                self.assertIn(str(claimed_rows[0]["claimed_by"] or ""), {"ui-pane-a", "ui-pane-b"})
+                self.assertEqual("Open the matrix canvas", str(claimed_rows[0]["text_payload"] or ""))
+            finally:
+                if controller_a is not None:
+                    controller_a.stream_buffer._timer.stop()
+                    controller_a._voice_event_timer.stop()
+                if controller_b is not None:
+                    controller_b.stream_buffer._timer.stop()
+                    controller_b._voice_event_timer.stop()
+                daemon.shutdown()
 
 
 if __name__ == "__main__":

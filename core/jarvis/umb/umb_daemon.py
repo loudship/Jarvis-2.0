@@ -30,6 +30,7 @@ class UMB_Daemon:
         self.write_queue = self._write_queue
         self._active = True
         self._read_lock = threading.Lock()
+        self._write_lock = threading.Lock()
 
         self._reader_conn = self._create_reader_connection()
         self._bootstrap_schema()
@@ -159,9 +160,20 @@ class UMB_Daemon:
         with self._reader_conn:
             for query in queries:
                 self._reader_conn.execute(query)
+            self._ensure_system_events_schema(self._reader_conn)
             self._ensure_lore_schema(self._reader_conn)
             for query in self._index_queries():
                 self._reader_conn.execute(query)
+
+    def _ensure_system_events_schema(self, conn: sqlite3.Connection) -> None:
+        existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(system_events)")}
+        event_columns = {
+            "claimed_by": "TEXT",
+            "text_payload": "TEXT",
+        }
+        for column_name, column_def in event_columns.items():
+            if column_name not in existing_columns:
+                conn.execute(f"ALTER TABLE system_events ADD COLUMN {column_name} {column_def}")
 
     def _ensure_lore_schema(self, conn: sqlite3.Connection) -> None:
         existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(genesis_lore)")}
@@ -204,8 +216,9 @@ class UMB_Daemon:
             try:
                 query, params = self._write_queue.get(timeout=1.0)
                 try:
-                    with writer_conn:
-                        writer_conn.execute(query, params)
+                    with self._write_lock:
+                        with writer_conn:
+                            writer_conn.execute(query, params)
                 except Exception as exc:
                     logger.error("UMB Write Fault: %s", exc)
                 finally:
@@ -222,13 +235,38 @@ class UMB_Daemon:
 
     def log_event(self, event_type: str, data: Any):
         payload = json.dumps(data, ensure_ascii=False) if not isinstance(data, str) else data
-        self.commit_async("INSERT INTO system_events (event_type, payload) VALUES (?, ?)", (event_type, payload))
+        text_payload = None
+        if str(event_type or "") == "voice_transcription":
+            if isinstance(data, str):
+                text_payload = str(data).strip() or None
+            elif isinstance(data, dict):
+                text_payload = str(data.get("text") or "").strip() or None
+        self.commit_async(
+            "INSERT INTO system_events (event_type, payload, text_payload) VALUES (?, ?, ?)",
+            (event_type, payload, text_payload),
+        )
+
+    def emit_telemetry(self, event_type: str, data: Any) -> None:
+        self.log_event(event_type, data)
 
     def execute_read(self, query: str, params: Tuple[Any, ...] = ()) -> List[sqlite3.Row]:
         with self._read_lock:
             cursor = self._reader_conn.cursor()
             cursor.execute(query, params)
             return cursor.fetchall()
+
+    def execute_write(self, query: str, params: Tuple[Any, ...] = ()) -> List[sqlite3.Row]:
+        with self._write_lock:
+            conn = self._create_reader_connection()
+            try:
+                with conn:
+                    cursor = conn.cursor()
+                    cursor.execute(query, params)
+                    if cursor.description is None:
+                        return []
+                    return cursor.fetchall()
+            finally:
+                conn.close()
 
     def upsert_ui_heartbeat(self, heartbeat_key: str, ui_session_id: str, execution_id: str | None = None, payload: Any | None = None, updated_at: float | None = None) -> None:
         timestamp = float(updated_at if updated_at is not None else time.time())

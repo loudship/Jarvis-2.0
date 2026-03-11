@@ -152,6 +152,121 @@ class DagRunnerImageSpliceTests(unittest.TestCase):
             self.assertEqual("omni_agent_001.response", metadata["replace_stream_key"])
             self.assertIn("![Generated Image](file:///", payload_text)
 
+            succeeded_runs = [
+                call
+                for call in fake_umb.upsert_pipeline_node_run.call_args_list
+                if call.args[1] == "omni_agent_001" and call.args[4] == "succeeded"
+            ]
+            self.assertEqual(1, len(succeeded_runs))
+            stored_manifest = succeeded_runs[0].kwargs["output_manifest"][0]
+            self.assertEqual(response_manifest["file_path"], stored_manifest["file_path"])
+            self.assertEqual(
+                '{"action": "generate_image", "prompt": "cinematic skyline at dusk"}',
+                Path(stored_manifest["file_path"]).read_text(encoding="utf-8"),
+            )
+
+    def test_generate_image_splice_preserves_json_for_downstream_nodes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cache = TempCache(tmp_path / "cache")
+            response_manifest = cache.write_artifact(
+                "exec-vision-001",
+                "omni_agent_001",
+                "response",
+                '{"action": "generate_image", "prompt": "cinematic skyline at dusk"}',
+                "text",
+                summary="json response",
+            )
+            generated_image = tmp_path / "generated.png"
+            generated_image.write_bytes(b"png")
+            image_path_manifest = cache.write_artifact(
+                "exec-vision-001",
+                "omni_agent_001_flux_abcd1234",
+                "image_path",
+                generated_image.resolve().as_posix(),
+                "text",
+                summary="image path",
+            )
+            downstream_inputs: list[dict[str, object]] = []
+
+            runner = DagRunner(FakeLease(), FakePrefetcher(), cache_root=str(cache.root))
+            fake_umb = mock.Mock()
+            definitions = {
+                "omni_agent": FakeDefinition(template_id="omni_agent", device_preference="gpu", timeout_sec=30, model_key="elysium_core"),
+                "flux_generator": FakeDefinition(template_id="flux_generator", device_preference="gpu", timeout_sec=120, model_key="genesis_vision"),
+                "inspector": FakeDefinition(template_id="inspector", device_preference="cpu", timeout_sec=30, model_key=""),
+            }
+
+            def fake_spawn(_self, **kwargs):
+                node_id = kwargs["node_payload"]["id"]
+                if node_id == "omni_agent_001":
+                    return {
+                        "success": True,
+                        "summary": "Omni completed.",
+                        "outputs": [response_manifest],
+                        "finished_at": time.time(),
+                    }
+                if str(node_id).startswith("omni_agent_001_flux_"):
+                    return {
+                        "success": True,
+                        "summary": "Flux completed.",
+                        "outputs": [image_path_manifest],
+                        "finished_at": time.time(),
+                    }
+                downstream_inputs.extend(dict(item) for item in kwargs["resolved_inputs"])
+                return {
+                    "success": True,
+                    "summary": "Inspector completed.",
+                    "outputs": [],
+                    "finished_at": time.time(),
+                }
+
+            blueprint = {
+                "execution_id": "exec-vision-001",
+                "ui_session_id": "ui-vision-001",
+                "nodes": [
+                    {
+                        "id": "omni_agent_001",
+                        "template_id": "omni_agent",
+                        "title": "Omni-Agent",
+                        "config": {},
+                    },
+                    {
+                        "id": "inspector_001",
+                        "template_id": "inspector",
+                        "title": "Inspector",
+                        "config": {},
+                    },
+                ],
+                "edges": [
+                    {
+                        "id": "omni_agent_001:response->inspector_001:prompt",
+                        "source_node_id": "omni_agent_001",
+                        "source_port_id": "response",
+                        "target_node_id": "inspector_001",
+                        "target_port_id": "prompt",
+                        "port_type": "text",
+                    }
+                ],
+                "topological_order": ["omni_agent_001", "inspector_001"],
+            }
+
+            with mock.patch.object(dag_runner_module, "umb", fake_umb), mock.patch.object(
+                dag_runner_module,
+                "get_node_definition",
+                side_effect=lambda template_id: definitions[str(template_id)],
+            ), mock.patch.object(DagRunner, "_spawn_node_process", autospec=True, side_effect=fake_spawn):
+                result = runner.run(blueprint)
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(1, len(downstream_inputs))
+            downstream_manifest = downstream_inputs[0]
+            self.assertEqual(response_manifest["file_path"], downstream_manifest["file_path"])
+            self.assertEqual(
+                '{"action": "generate_image", "prompt": "cinematic skyline at dusk"}',
+                Path(str(downstream_manifest["file_path"])).read_text(encoding="utf-8"),
+            )
+
     def test_non_exact_json_does_not_trigger_flux_splice(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)

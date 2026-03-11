@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import multiprocessing as mp
@@ -169,13 +170,14 @@ class DagRunner:
 
                 finished_at = float(result.get("finished_at") or time.time())
                 manifests = list(result.get("outputs") or [])
-                manifests = self._maybe_splice_generate_image_output(
+                propagated_manifests = copy.deepcopy(manifests)
+                ui_only_ports = self._maybe_splice_generate_image_output(
                     execution_id=execution_id,
                     ui_session_id=ui_session_id,
                     source_node=current_node,
                     manifests=manifests,
                 )
-                outputs_by_node[node_id] = manifests
+                outputs_by_node[node_id] = propagated_manifests
                 umb.upsert_pipeline_node_run(
                     execution_id,
                     node_id,
@@ -183,7 +185,7 @@ class DagRunner:
                     current_ordinal,
                     "succeeded",
                     summary=str(result.get("summary") or "Node completed."),
-                    output_manifest=manifests,
+                    output_manifest=propagated_manifests,
                     started_at=node_started_at,
                     finished_at=finished_at,
                 )
@@ -199,18 +201,15 @@ class DagRunner:
                     },
                 )
                 for manifest in manifests:
-                    final_metadata = dict(manifest.get("metadata") or {})
-                    final_metadata["event"] = "final_artifact"
-                    umb.append_pipeline_result(
-                        execution_id,
-                        ui_session_id,
-                        node_id,
-                        str(manifest.get("output_port_id") or "output"),
-                        str(manifest.get("payload_type") or "text"),
-                        str(manifest.get("file_path") or ""),
-                        summary=str(manifest.get("summary") or result.get("summary") or ""),
-                        metadata=final_metadata,
-                        timestamp=float(manifest.get("timestamp") or finished_at),
+                    if str(manifest.get("output_port_id") or "output") in ui_only_ports:
+                        continue
+                    self._emit_ui_event(
+                        execution_id=execution_id,
+                        ui_session_id=ui_session_id,
+                        node_id=node_id,
+                        manifest=manifest,
+                        fallback_summary=str(result.get("summary") or "Node completed."),
+                        fallback_timestamp=finished_at,
                     )
 
             finished_at = time.time()
@@ -479,9 +478,9 @@ class DagRunner:
         ui_session_id: str,
         source_node: dict[str, Any],
         manifests: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
+    ) -> set[str]:
         if str(source_node.get("template_id") or "") != "omni_agent":
-            return list(manifests)
+            return set()
 
         response_manifest = next(
             (item for item in manifests if str(item.get("output_port_id") or "") == "response"),
@@ -489,7 +488,7 @@ class DagRunner:
         )
         request = self._parse_generate_image_request(response_manifest)
         if request is None:
-            return list(manifests)
+            return set()
 
         prompt = str(request["prompt"])
         transient_node_id = f"{source_node['id']}_flux_{uuid4().hex[:8]}"
@@ -541,7 +540,7 @@ class DagRunner:
             markdown_text = f"![Generated Image]({image_uri})"
             rewritten_response = cache.write_artifact(
                 execution_id,
-                str(source_node.get("id") or "omni_agent"),
+                f"{str(source_node.get('id') or 'omni_agent')}_ui_{uuid4().hex[:8]}",
                 "response",
                 markdown_text,
                 "text",
@@ -555,21 +554,42 @@ class DagRunner:
                     "source_action": "generate_image",
                 },
             )
+            self._emit_ui_event(
+                execution_id=execution_id,
+                ui_session_id=ui_session_id,
+                node_id=str(source_node.get("id") or "omni_agent"),
+                manifest=rewritten_response,
+                fallback_summary="Generated image ready.",
+            )
         except Exception as exc:
             logger.warning("DagRunner: image generation splice skipped for %s: %s", source_node.get("id"), exc)
-            return list(manifests)
+            return set()
 
-        updated: list[dict[str, Any]] = []
-        replaced = False
-        for manifest in manifests:
-            if str(manifest.get("output_port_id") or "") == "response":
-                updated.append(rewritten_response)
-                replaced = True
-            else:
-                updated.append(manifest)
-        if not replaced:
-            updated.append(rewritten_response)
-        return updated
+        return {"response"}
+
+    def _emit_ui_event(
+        self,
+        *,
+        execution_id: str,
+        ui_session_id: str,
+        node_id: str,
+        manifest: dict[str, Any],
+        fallback_summary: str = "",
+        fallback_timestamp: float | None = None,
+    ) -> None:
+        final_metadata = dict(manifest.get("metadata") or {})
+        final_metadata["event"] = "final_artifact"
+        umb.append_pipeline_result(
+            execution_id,
+            ui_session_id,
+            node_id,
+            str(manifest.get("output_port_id") or "output"),
+            str(manifest.get("payload_type") or "text"),
+            str(manifest.get("file_path") or ""),
+            summary=str(manifest.get("summary") or fallback_summary or ""),
+            metadata=final_metadata,
+            timestamp=float(manifest.get("timestamp") or fallback_timestamp or time.time()),
+        )
 
     def _execute_transient_node(
         self,

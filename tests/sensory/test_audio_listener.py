@@ -47,6 +47,38 @@ class JarvisEarTests(unittest.TestCase):
         self.assertFalse(ear._speech_active)
         self.assertEqual(0, ear._silent_chunks)
 
+    def test_run_emits_fatal_offline_telemetry_when_bootstrap_fails(self) -> None:
+        ear = JarvisEar(
+            transcription_logger=lambda _text: None,
+            whisper_model=FakeWhisperModel(),
+            vad_model=object(),
+            pyaudio_module=object(),
+        )
+        fake_umb = mock.Mock()
+
+        with mock.patch(
+            "core.jarvis.sensory.audio_listener.affinity.pin_current_thread_to_ccd1_background",
+            return_value=True,
+        ), mock.patch.object(
+            ear,
+            "_bootstrap_audio_device",
+            side_effect=OSError("device unavailable"),
+        ), mock.patch.object(
+            ear,
+            "_ensure_stream_open",
+        ) as ensure_stream_open, mock.patch(
+            "core.jarvis.sensory.audio_listener.logger"
+        ) as fake_logger, mock.patch(
+            "core.jarvis.umb.umb_daemon.umb",
+            fake_umb,
+        ):
+            result = ear.run()
+
+        self.assertIsNone(result)
+        ensure_stream_open.assert_not_called()
+        fake_logger.fatal.assert_called_once()
+        fake_umb.emit_telemetry.assert_called_once_with("sensory_status", "offline")
+
 
 if __name__ == "__main__":
     unittest.main()
