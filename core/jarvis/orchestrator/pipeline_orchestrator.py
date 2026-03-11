@@ -12,6 +12,7 @@ from core.jarvis.orchestrator.gpu_lease import GpuLease
 from core.jarvis.orchestrator.heartbeat_monitor import HeartbeatMonitor
 from core.jarvis.orchestrator.node_registry import normalize_node_payload
 from core.jarvis.orchestrator.prefetcher import Prefetcher
+from core.jarvis.orchestrator.worker_pool import WorkerPool
 from core.jarvis.umb.umb_daemon import umb
 
 logger = logging.getLogger("Matrix_PipelineOrchestrator")
@@ -29,6 +30,7 @@ class PipelineOrchestrator:
         self._active_execution: dict[str, Any] = {}
         self._lease = GpuLease()
         self._prefetcher = Prefetcher()
+        self._worker_pool = WorkerPool()
         self._heartbeat_monitor = HeartbeatMonitor(self._active_execution_snapshot, self._handle_stale_heartbeat)
 
     def start(self) -> None:
@@ -36,6 +38,7 @@ class PipelineOrchestrator:
             return
         self._active = True
         self._prefetcher.start()
+        self._worker_pool.start()
         self._heartbeat_monitor.start()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="Pipeline_Orchestrator")
         self._thread.start()
@@ -50,6 +53,7 @@ class PipelineOrchestrator:
             self._thread = None
         self._heartbeat_monitor.stop()
         self._prefetcher.stop()
+        self._worker_pool.stop()
         umb.log_event("PIPELINE_ORCHESTRATOR_STATUS", {"state": "offline", "timestamp": time.time()})
 
     def submit_blueprint(self, blueprint: dict[str, Any]) -> tuple[bool, str]:
@@ -132,7 +136,7 @@ class PipelineOrchestrator:
                 self._queue.task_done()
                 continue
 
-            runner = DagRunner(self._lease, self._prefetcher)
+            runner = DagRunner(self._lease, self._prefetcher, worker_pool=self._worker_pool)
             with self._state_lock:
                 self._active_runner = runner
                 self._active_execution = {

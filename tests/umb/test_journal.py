@@ -28,6 +28,21 @@ class MemoryBusJournalTests(unittest.TestCase):
         self.assertEqual("glm.lease.granted", replayed[0]["event_type"])
         self.assertEqual("flux", replayed[0]["payload"]["module_id"])
 
+    def test_append_notifies_live_subscribers(self) -> None:
+        captured: list[dict[str, object]] = []
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            journal = MemoryBusJournal(str(Path(tmp_dir) / "journal.db"))
+            try:
+                subscriber = journal.subscribe(lambda event: captured.append(event))
+                journal.append("pipeline", "pipeline.execution.updated", "exec-1", {"execution_id": "exec-1", "status": "queued"})
+                journal.unsubscribe(subscriber)
+            finally:
+                journal.close()
+
+        self.assertEqual(1, len(captured))
+        self.assertEqual("pipeline.execution.updated", captured[0]["event_type"])
+        self.assertEqual("exec-1", captured[0]["aggregate_id"])
+
     def test_umb_daemon_routes_glm_events_to_journal_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             daemon = UMB_Daemon(str(Path(tmp_dir) / "umb.db"))

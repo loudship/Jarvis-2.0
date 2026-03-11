@@ -35,6 +35,29 @@ class AffinityManagerTests(unittest.TestCase):
             self.assertTrue(manager.pin_current_thread_to_ccd1_background())
         background.assert_called_once_with()
 
+    def test_restrict_worker_pool_process_uses_win32_affinity_mask(self) -> None:
+        manager = AffinityManager()
+        handle = object()
+        manager.kernel32 = mock.Mock()
+
+        with mock.patch.object(manager, "_open_process_handle", return_value=handle), mock.patch.object(
+            manager,
+            "_set_process_affinity_on_handle",
+            return_value=True,
+        ) as set_affinity, mock.patch.object(
+            manager,
+            "_set_process_priority_class",
+            return_value=True,
+        ), mock.patch.object(
+            manager,
+            "_set_process_io_priority",
+            return_value=True,
+        ):
+            self.assertTrue(manager.restrict_worker_pool_process(4321))
+
+        set_affinity.assert_called_once_with(handle, manager.CCD1_MASK, "worker_pool:4321:affinity")
+        manager.kernel32.CloseHandle.assert_called_once_with(handle)
+
 
 if __name__ == "__main__":
     unittest.main()

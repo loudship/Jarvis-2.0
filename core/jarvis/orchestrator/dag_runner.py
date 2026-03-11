@@ -3,8 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import multiprocessing as mp
-import queue
 import threading
 import time
 from pathlib import Path
@@ -13,9 +11,9 @@ from uuid import uuid4
 
 from core.jarvis.orchestrator.gpu_lease import GpuLease
 from core.jarvis.orchestrator.node_registry import get_node_definition
-from core.jarvis.orchestrator.node_worker import run_node_process
 from core.jarvis.orchestrator.prefetcher import Prefetcher
 from core.jarvis.orchestrator.temp_cache import DEFAULT_CACHE_ROOT, TempCache
+from core.jarvis.orchestrator.worker_pool import WorkerPoolLike, get_shared_worker_pool
 from core.jarvis.umb.umb_daemon import umb
 
 logger = logging.getLogger("Matrix_DagRunner")
@@ -79,20 +77,31 @@ class NodeProcessFailure(RuntimeError):
 
 
 class DagRunner:
-    def __init__(self, lease: GpuLease, prefetcher: Prefetcher, cache_root: str = str(DEFAULT_CACHE_ROOT)):
+    def __init__(
+        self,
+        lease: GpuLease,
+        prefetcher: Prefetcher,
+        cache_root: str = str(DEFAULT_CACHE_ROOT),
+        worker_pool: WorkerPoolLike | None = None,
+    ):
         self.lease = lease
         self.prefetcher = prefetcher
         self.cache_root = cache_root
+        self.worker_pool = worker_pool or get_shared_worker_pool(cache_root=str(cache_root))
         self._cancel_reason = ""
         self._active_lock = threading.Lock()
         self._active_process = None
         self._active_context: dict[str, Any] = {}
+        self._active_request_id = ""
 
     def cancel(self, reason: str) -> None:
         self._cancel_reason = str(reason or "cancelled")
         with self._active_lock:
             process = self._active_process
-        if process is not None and process.is_alive():
+            request_id = str(self._active_request_id or "")
+        if request_id:
+            self.worker_pool.cancel(request_id, reason=self._cancel_reason)
+        elif process is not None and process.is_alive():
             self._terminate_process(process)
 
     def active_context(self) -> dict[str, Any] | None:
@@ -309,6 +318,7 @@ class DagRunner:
             with self._active_lock:
                 self._active_process = None
                 self._active_context = {}
+                self._active_request_id = ""
 
     def _prepare_blueprint(self, blueprint: dict[str, Any]) -> dict[str, Any]:
         nodes = list(blueprint.get("nodes") or [])
@@ -386,22 +396,11 @@ class DagRunner:
         timeout_sec: int,
         next_node: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        context = mp.get_context("spawn")
-        result_queue = context.Queue(maxsize=1)
-        process = context.Process(
-            target=run_node_process,
-            name=f"PipelineNode_{node_payload['id']}",
-            kwargs={
-                "result_queue": result_queue,
-                "execution_id": execution_id,
-                "ui_session_id": ui_session_id,
-                "node_payload": node_payload,
-                "resolved_inputs": resolved_inputs,
-                "cache_root": self.cache_root,
-            },
-        )
+        self.worker_pool.start()
+        request_id = f"{execution_id}:{node_payload['id']}:{uuid4().hex[:8]}"
         with self._active_lock:
-            self._active_process = process
+            self._active_process = None
+            self._active_request_id = request_id
             definition = get_node_definition(node_payload["template_id"])
             self._active_context = {
                 "execution_id": execution_id,
@@ -410,7 +409,6 @@ class DagRunner:
                 "model_key": definition.model_key,
             }
 
-        process.start()
         if next_node is not None:
             next_definition = get_node_definition(next_node["template_id"])
             self.prefetcher.request_prefetch(
@@ -421,23 +419,20 @@ class DagRunner:
                 metadata={"template_id": next_node["template_id"]},
             )
 
-        deadline = time.time() + max(5, int(timeout_sec))
         try:
-            while process.is_alive():
-                if self._cancel_reason:
-                    self._terminate_process(process)
-                    raise ExecutionCancelled(self._cancel_reason)
-                if time.time() > deadline:
-                    self._terminate_process(process)
-                    raise TimeoutError(f"Node {node_payload['id']} exceeded timeout {timeout_sec}s.")
-                process.join(timeout=0.2)
-
-            process.join(timeout=0.2)
-            process_exitcode = process.exitcode
-            try:
-                result = result_queue.get(timeout=1.0)
-            except queue.Empty:
-                result = None
+            result = self.worker_pool.execute_node(
+                execution_id=execution_id,
+                ui_session_id=ui_session_id,
+                node_payload=node_payload,
+                resolved_inputs=resolved_inputs,
+                timeout_sec=int(timeout_sec),
+                cache_root=self.cache_root,
+                request_id=request_id,
+            )
+            active_descriptor = self.worker_pool.describe_request(request_id)
+            with self._active_lock:
+                self._active_process = active_descriptor.get("process")
+            process_exitcode = active_descriptor.get("process_exitcode")
 
             if result is None:
                 raise NodeProcessFailure(
@@ -458,18 +453,16 @@ class DagRunner:
 
             normalized = dict(result)
             normalized.setdefault("process_exitcode", process_exitcode)
+            if self._cancel_reason and str(normalized.get("failure_kind") or "") == "cancelled":
+                raise ExecutionCancelled(self._cancel_reason)
             if not normalized.get("success") and process_exitcode not in (None, 0):
                 normalized.setdefault("failure_kind", "worker_failed")
             return normalized
         finally:
-            try:
-                result_queue.close()
-                result_queue.join_thread()
-            except Exception:
-                pass
             with self._active_lock:
                 self._active_process = None
                 self._active_context = {}
+                self._active_request_id = ""
 
     def _maybe_splice_generate_image_output(
         self,

@@ -625,6 +625,57 @@ class AffinityManager:
             except Exception:
                 pass
 
+    def pin_process_to_mask(self, pid: int, mask: int, lane_name: str) -> bool:
+        """Strict Win32 affinity pinning using SetProcessAffinityMask."""
+        process_handle = self._open_process_handle(int(pid))
+        if process_handle is None:
+            logger.warning("Process affinity skipped (%s): handle unavailable.", lane_name)
+            return False
+
+        try:
+            return self._set_process_affinity_on_handle(process_handle, int(mask), lane_name)
+        finally:
+            try:
+                self.kernel32.CloseHandle(process_handle)
+            except Exception:
+                pass
+
+    def restrict_worker_pool_process(self, pid: int) -> bool:
+        """
+        Hard-pin persistent DAG workers to CCD1 using Win32 affinity only.
+        CCD0 stays reserved for WDDM, context hooks, and realtime Elysium threads.
+        """
+        target_pid = int(pid)
+        label = f"worker_pool:{target_pid}"
+        process_handle = self._open_process_handle(target_pid)
+        if process_handle is None:
+            logger.warning("Process affinity skipped (%s): handle unavailable.", label)
+            return False
+
+        try:
+            affinity_ok = self._set_process_affinity_on_handle(process_handle, self.CCD1_MASK, f"{label}:affinity")
+            if not affinity_ok:
+                return False
+            self._set_process_priority_class(process_handle, IDLE_PRIORITY_CLASS, f"{label}:priority")
+            self._set_process_io_priority(process_handle, IO_PRIORITY_HINT_VERY_LOW, f"{label}:io")
+        finally:
+            try:
+                self.kernel32.CloseHandle(process_handle)
+            except Exception:
+                pass
+
+        logger.info("9950X: Worker pool pid=%s hard-locked to CCD1.", target_pid)
+        return True
+
+    def pin_process_to_ccd0_realtime(self, pid: Optional[int] = None) -> bool:
+        """Reserve CCD0 physical cores for latency-sensitive realtime workloads."""
+        target_pid = int(pid if pid is not None else os.getpid())
+        return self.pin_process_to_mask(
+            target_pid,
+            self.CCD0_PHYSICAL_MASK,
+            f"CCD0 Realtime Process Lane ({target_pid})",
+        )
+
     def verify_ccd1_process_affinity(self, pid: Optional[int] = None) -> bool:
         """Return True when the process is restricted to logical cores on CCD1 only."""
         if psutil is None:

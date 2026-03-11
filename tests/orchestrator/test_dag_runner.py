@@ -85,6 +85,34 @@ class FakeContext:
         return self._process
 
 
+class FakeWorkerPool:
+    def __init__(self, payload=None, *, process_exitcode: int | None = 0):
+        self.payload = payload
+        self.process_exitcode = process_exitcode
+        self.started = False
+        self.cancelled: list[tuple[str, str]] = []
+
+    def start(self) -> None:
+        self.started = True
+
+    def execute_node(self, **kwargs):
+        self.kwargs = dict(kwargs)
+        return self.payload
+
+    def cancel(self, request_id: str, reason: str = "cancelled") -> bool:
+        self.cancelled.append((request_id, reason))
+        return True
+
+    def describe_request(self, request_id: str) -> dict:
+        return {
+            "worker_id": "warm-worker-0",
+            "pid": 31337,
+            "state": "idle",
+            "process": None,
+            "process_exitcode": self.process_exitcode,
+        }
+
+
 class DagRunnerTests(unittest.TestCase):
     def _blueprint(self) -> dict:
         return {
@@ -138,13 +166,11 @@ class DagRunnerTests(unittest.TestCase):
         self.assertIn("ValueError: boom", payload["traceback"])
 
     def test_spawn_node_process_surfaces_missing_payload_exitcode(self) -> None:
-        runner = DagRunner(FakeLease(), FakePrefetcher())
-        process = FakeProcess(exitcode=13, alive=False)
-        result_queue = FakeResultQueue(raise_empty=True)
-        context = FakeContext(process, result_queue)
+        worker_pool = FakeWorkerPool(payload=None, process_exitcode=13)
+        runner = DagRunner(FakeLease(), FakePrefetcher(), worker_pool=worker_pool)
         definition = SimpleNamespace(device_preference="cpu", timeout_sec=30, model_key="", prefetch_key="prefetch", prefetch_paths=())
 
-        with mock.patch.object(dag_runner_module.mp, "get_context", return_value=context), mock.patch.object(
+        with mock.patch.object(
             dag_runner_module,
             "get_node_definition",
             return_value=definition,
@@ -162,9 +188,7 @@ class DagRunnerTests(unittest.TestCase):
         self.assertEqual("no_result_payload", failure.exception.failure_kind)
         self.assertEqual(13, failure.exception.process_exitcode)
         self.assertIn("exited without a result payload", failure.exception.summary)
-        self.assertTrue(process.started)
-        self.assertTrue(result_queue.closed)
-        self.assertTrue(result_queue.joined)
+        self.assertTrue(worker_pool.started)
 
 
 if __name__ == "__main__":

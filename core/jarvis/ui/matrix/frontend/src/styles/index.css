@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --font-body: "Space Grotesk", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", monospace;
+
+  --color-void-950: #010507;
+  --color-void-900: #031015;
+  --color-cyan-500: #2dd4bf;
+  --color-cyan-400: #4de4ff;
+  --color-cyan-300: #9af3ff;
+  --color-cyan-200: #cffafe;
+  --shadow-halo: 0 0 0 1px rgb(52 228 255 / 0.25), 0 0 48px rgb(52 228 255 / 0.12);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(circle at top, rgb(10 35 42 / 0.38), transparent 34%),
+      radial-gradient(circle at bottom right, rgb(9 76 91 / 0.18), transparent 26%),
+      linear-gradient(180deg, #010507 0%, #02090c 54%, #010507 100%);
+    color: var(--color-cyan-200);
+    font-family: var(--font-body);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+@layer components {
+  .panel-shell {
+    @apply border border-cyan-400/15 bg-black/65 backdrop-blur-xl;
+    box-shadow: var(--shadow-halo);
+  }
+
+  .drawer-shell {
+    @apply border-l border-cyan-400/15 bg-[linear-gradient(180deg,rgba(2,8,11,0.96),rgba(2,15,19,0.92))] backdrop-blur-xl;
+    box-shadow: -24px 0 80px rgb(6 182 212 / 0.08);
+  }
+}
+
+@layer utilities {
+  .bg-grid-cyan {
+    background-image:
+      linear-gradient(rgb(77 228 255 / 0.08) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(77 228 255 / 0.08) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+}
+
+.react-flow {
+  background:
+    radial-gradient(circle at top, rgb(13 67 80 / 0.16), transparent 34%),
+    linear-gradient(180deg, rgb(1 5 7 / 0.92), rgb(2 9 12 / 0.88));
+}
+
+.react-flow__background path {
+  stroke: rgb(77 228 255 / 0.1);
+}
+
+.react-flow__controls,
+.react-flow__minimap {
+  background: rgb(1 5 7 / 0.84);
+  border: 1px solid rgb(77 228 255 / 0.14);
+  box-shadow: var(--shadow-halo);
+}
+
+.react-flow__controls-button {
+  background: transparent;
+  border-bottom: 1px solid rgb(77 228 255 / 0.12);
+  color: var(--color-cyan-200);
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
+}

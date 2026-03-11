@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import sqlite3
 import threading
@@ -10,10 +11,100 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from core.jarvis.os_bridge.affinity_manager import affinity
+from core.jarvis.umb import events
 from core.jarvis.umb.journal import MemoryBusJournal
 from core.jarvis.umb.replay import replay_events
 
 logger = logging.getLogger("UMB_Daemon")
+
+
+def _derive_stream_name(event_type: str) -> str:
+    value = str(event_type or "").strip().lower()
+    if "." in value:
+        return value.split(".", 1)[0]
+    if "_" in value:
+        return value.split("_", 1)[0]
+    return "system"
+
+
+class _WorkerChildUmbProxy:
+    def __init__(self) -> None:
+        self._transport: Any | None = None
+
+    def attach_transport(self, transport: Any) -> None:
+        self._transport = transport
+
+    def detach_transport(self) -> None:
+        self._transport = None
+
+    def append_journal_event(
+        self,
+        stream: str,
+        event_type: str,
+        aggregate_id: str,
+        payload: Dict[str, Any],
+        *,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> int:
+        transport = self._transport
+        if transport is None:
+            return 0
+        return int(
+            transport.append_journal_event(
+                stream=stream,
+                event_type=event_type,
+                aggregate_id=aggregate_id,
+                payload=payload,
+                causation_id=causation_id,
+                correlation_id=correlation_id,
+            )
+            or 0
+        )
+
+    def append_pipeline_result(
+        self,
+        execution_id: str,
+        ui_session_id: str,
+        node_id: str,
+        output_port_id: str,
+        payload_type: str,
+        file_path: str,
+        *,
+        summary: str = "",
+        metadata: Any | None = None,
+        timestamp: float | None = None,
+    ) -> None:
+        transport = self._transport
+        if transport is None:
+            return
+        transport.append_pipeline_result(
+            execution_id,
+            ui_session_id,
+            node_id,
+            output_port_id,
+            payload_type,
+            file_path,
+            summary=summary,
+            metadata=metadata,
+            timestamp=timestamp,
+        )
+
+    def log_event(self, event_type: str, data: Any) -> int:
+        payload = data if isinstance(data, dict) else {"message": data}
+        aggregate_id = str(payload.get("module_id") or payload.get("execution_id") or event_type)
+        transport = self._transport
+        if transport is not None and hasattr(transport, "log_event"):
+            return int(transport.log_event(event_type, data) or 0)
+        return self.append_journal_event(
+            stream=_derive_stream_name(event_type),
+            event_type=str(event_type),
+            aggregate_id=aggregate_id,
+            payload=payload,
+        )
+
+    def emit_telemetry(self, event_type: str, data: Any) -> int:
+        return self.log_event(event_type, data)
 
 
 class UMB_Daemon:
@@ -294,7 +385,7 @@ class UMB_Daemon:
     def log_event(self, event_type: str, data: Any):
         payload_dict = data if isinstance(data, dict) else {"message": data}
         self.append_journal_event(
-            stream=self._derive_stream_name(event_type),
+            stream=_derive_stream_name(event_type),
             event_type=event_type,
             aggregate_id=str(payload_dict.get("module_id") or payload_dict.get("execution_id") or event_type),
             payload=payload_dict,
@@ -319,12 +410,7 @@ class UMB_Daemon:
 
     @staticmethod
     def _derive_stream_name(event_type: str) -> str:
-        value = str(event_type or "").strip().lower()
-        if "." in value:
-            return value.split(".", 1)[0]
-        if "_" in value:
-            return value.split("_", 1)[0]
-        return "system"
+        return _derive_stream_name(event_type)
 
     @staticmethod
     def _is_journal_only_event(event_type: str) -> bool:
@@ -352,6 +438,12 @@ class UMB_Daemon:
 
     def read_journal(self, sequence_id: int = 0, stream: str | None = None) -> list[dict[str, Any]]:
         return replay_events(self.journal.read_since(sequence_id=sequence_id, stream=stream))
+
+    def subscribe_journal(self, callback) -> Any:
+        return self.journal.subscribe(callback)
+
+    def unsubscribe_journal(self, callback) -> None:
+        self.journal.unsubscribe(callback)
 
     def execute_read(self, query: str, params: Tuple[Any, ...] = ()) -> List[sqlite3.Row]:
         with self._read_lock:
@@ -403,6 +495,7 @@ class UMB_Daemon:
     def create_pipeline_execution(self, execution_id: str, graph_id: str, ui_session_id: str, heartbeat_key: str, status: str, blueprint: Dict[str, Any], source: str = "matrix_window", submitted_at: float | None = None) -> None:
         now = float(time.time())
         submit_ts = float(submitted_at if submitted_at is not None else now)
+        blueprint_text = json.dumps(blueprint, ensure_ascii=False)
         self.commit_async(
             """
             INSERT INTO pipeline_executions (
@@ -420,29 +513,61 @@ class UMB_Daemon:
                 submitted_at = excluded.submitted_at,
                 updated_at = excluded.updated_at
             """,
-            (execution_id, graph_id, ui_session_id, heartbeat_key, status, source, json.dumps(blueprint, ensure_ascii=False), now, submit_ts, now),
+            (execution_id, graph_id, ui_session_id, heartbeat_key, status, source, blueprint_text, now, submit_ts, now),
+        )
+        self.append_journal_event(
+            stream="pipeline",
+            event_type=events.PIPELINE_EXECUTION_UPDATED,
+            aggregate_id=str(execution_id),
+            payload={
+                "execution_id": str(execution_id),
+                "graph_id": str(graph_id),
+                "ui_session_id": str(ui_session_id),
+                "heartbeat_key": str(heartbeat_key),
+                "status": str(status),
+                "current_node_id": "",
+                "source": str(source),
+                "blueprint_json": blueprint_text,
+                "submitted_at": submit_ts,
+                "updated_at": now,
+            },
         )
 
     def update_pipeline_execution(self, execution_id: str, *, status: str | None = None, current_node_id: str | None = None, error: str | None = None, started_at: float | None = None, finished_at: float | None = None) -> None:
         assignments = ["updated_at = ?"]
         params: list[Any] = [time.time()]
+        payload: dict[str, Any] = {
+            "execution_id": str(execution_id),
+            "updated_at": float(params[0]),
+        }
         if status is not None:
             assignments.append("status = ?")
             params.append(status)
+            payload["status"] = str(status)
         if current_node_id is not None:
             assignments.append("current_node_id = ?")
             params.append(current_node_id)
+            payload["current_node_id"] = str(current_node_id)
         if error is not None:
             assignments.append("error = ?")
             params.append(error)
+            payload["error"] = str(error)
         if started_at is not None:
             assignments.append("started_at = ?")
             params.append(float(started_at))
+            payload["started_at"] = float(started_at)
         if finished_at is not None:
             assignments.append("finished_at = ?")
             params.append(float(finished_at))
+            payload["finished_at"] = float(finished_at)
         params.append(execution_id)
         self.commit_async(f"UPDATE pipeline_executions SET {', '.join(assignments)} WHERE execution_id = ?", tuple(params))
+        self.append_journal_event(
+            stream="pipeline",
+            event_type=events.PIPELINE_EXECUTION_UPDATED,
+            aggregate_id=str(execution_id),
+            payload=payload,
+        )
 
     def upsert_pipeline_node_run(self, execution_id: str, node_id: str, template_id: str, ordinal: int, status: str, *, summary: str | None = None, error: str | None = None, output_manifest: Any | None = None, started_at: float | None = None, finished_at: float | None = None) -> None:
         now = float(time.time())
@@ -466,9 +591,28 @@ class UMB_Daemon:
             """,
             (execution_id, node_id, template_id, int(ordinal), status, summary, error, manifest_text, started_at, finished_at, now),
         )
+        self.append_journal_event(
+            stream="pipeline",
+            event_type=events.PIPELINE_NODE_UPDATED,
+            aggregate_id=f"{execution_id}:{node_id}",
+            payload={
+                "execution_id": str(execution_id),
+                "node_id": str(node_id),
+                "template_id": str(template_id),
+                "ordinal": int(ordinal),
+                "status": str(status),
+                "summary": str(summary or ""),
+                "error": str(error or ""),
+                "output_manifest_json": manifest_text or "",
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "updated_at": now,
+            },
+        )
 
     def append_pipeline_result(self, execution_id: str, ui_session_id: str, node_id: str, output_port_id: str, payload_type: str, file_path: str, *, summary: str = "", metadata: Any | None = None, timestamp: float | None = None) -> None:
         metadata_text = metadata if isinstance(metadata, str) else (json.dumps(metadata, ensure_ascii=False) if metadata is not None else None)
+        event_timestamp = float(timestamp if timestamp is not None else time.time())
         self.commit_async(
             """
             INSERT INTO pipeline_results (
@@ -476,7 +620,23 @@ class UMB_Daemon:
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (execution_id, ui_session_id, node_id, output_port_id, payload_type, file_path, summary, metadata_text, float(timestamp if timestamp is not None else time.time())),
+            (execution_id, ui_session_id, node_id, output_port_id, payload_type, file_path, summary, metadata_text, event_timestamp),
+        )
+        self.append_journal_event(
+            stream="pipeline",
+            event_type=events.PIPELINE_RESULT_APPENDED,
+            aggregate_id=str(execution_id),
+            payload={
+                "execution_id": str(execution_id),
+                "ui_session_id": str(ui_session_id),
+                "node_id": str(node_id),
+                "output_port_id": str(output_port_id),
+                "payload_type": str(payload_type),
+                "file_path": str(file_path),
+                "summary": str(summary),
+                "metadata_json": metadata_text or "",
+                "timestamp": event_timestamp,
+            },
         )
 
     def ensure_lore_services_started(self, *, workspace_root: str = "C:/Jarvis/workspace", model_path: str | None = None) -> None:
@@ -599,7 +759,17 @@ class UMB_Daemon:
 
 
 UniversalMemoryBus = UMB_Daemon
-umb = UMB_Daemon()
+umb = _WorkerChildUmbProxy() if os.environ.get("JARVIS_WORKER_POOL_CHILD") == "1" else UMB_Daemon()
+
+
+def attach_worker_transport(transport: Any) -> None:
+    if isinstance(umb, _WorkerChildUmbProxy):
+        umb.attach_transport(transport)
+
+
+def detach_worker_transport() -> None:
+    if isinstance(umb, _WorkerChildUmbProxy):
+        umb.detach_transport()
 
 
 def ensure_lore_services_started(*, workspace_root: str = "C:/Jarvis/workspace", model_path: str | None = None) -> None:
@@ -613,6 +783,8 @@ def ensure_sensory_services_started(*, sample_rate: int = 16000, input_device_in
 __all__ = [
     "UMB_Daemon",
     "UniversalMemoryBus",
+    "attach_worker_transport",
+    "detach_worker_transport",
     "ensure_lore_services_started",
     "ensure_sensory_services_started",
     "umb",
