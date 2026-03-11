@@ -20,20 +20,27 @@ class WDDMWatchdog(threading.Thread):
         self,
         on_shared_pressure: Callable[[float, float], Any],
         on_sample: Callable[[BudgetSnapshot], Any] | None = None,
+        on_emergency_evict: Callable[[str, BudgetSnapshot], Any] | None = None,
+        jarvis_usage_provider: Callable[[], int] | None = None,
         adapter_luid: Any | None = None,
         poll_interval_s: float = 0.1,
         shared_spike_mb: int = 500,
+        local_spike_mb: int = 768,
     ):
         super().__init__(daemon=True, name="WDDM_Watchdog")
         self.on_shared_pressure = on_shared_pressure
         self.on_sample = on_sample
+        self.on_emergency_evict = on_emergency_evict
+        self.jarvis_usage_provider = jarvis_usage_provider
         self.adapter_luid = adapter_luid
         self.poll_interval_s = max(0.05, float(poll_interval_s))
         self.shared_spike_mb = max(1, int(shared_spike_mb))
+        self.local_spike_mb = max(64, int(local_spike_mb))
 
         self._stop_event = threading.Event()
         self._bind_lock = threading.Lock()
         self._pressure_active = False
+        self._external_pressure_active = False
         self._dxgi = None
         self._create_dxgi_factory1 = None
         self._factory = ctypes.c_void_p()
@@ -169,6 +176,30 @@ class WDDMWatchdog(threading.Thread):
 
         return False
 
+    def _detect_external_pressure(
+        self,
+        current_sample: Dict[str, float | int],
+        previous_sample: Dict[str, float | int] | None,
+    ) -> bool:
+        current_local = int(current_sample.get("local_usage_mb", 0) or 0)
+        previous_local = int(previous_sample.get("local_usage_mb", 0) or 0) if previous_sample else 0
+        local_delta = max(0, current_local - previous_local)
+
+        try:
+            jarvis_usage_mb = int(self.jarvis_usage_provider() or 0) if callable(self.jarvis_usage_provider) else 0
+        except Exception:
+            jarvis_usage_mb = 0
+
+        external_overage = max(0, current_local - jarvis_usage_mb)
+        if local_delta < self.local_spike_mb or external_overage < self.local_spike_mb:
+            self._external_pressure_active = False
+            return False
+
+        if not self._external_pressure_active:
+            self._external_pressure_active = True
+            return True
+        return False
+
     def run(self) -> None:
         previous_sample: Dict[str, float | int] | None = None
         while not self._stop_event.is_set():
@@ -188,6 +219,17 @@ class WDDMWatchdog(threading.Thread):
                     shared_usage_mb = float(current_sample.get("shared_usage_mb", 0) or 0.0)
                     local_usage_mb = float(current_sample.get("local_usage_mb", 0) or 0.0)
                     self.on_shared_pressure(shared_usage_mb, local_usage_mb)
+                if self._detect_external_pressure(current_sample, previous_sample) and callable(self.on_emergency_evict):
+                    self.on_emergency_evict(
+                        "non_jarvis_vram_spike",
+                        BudgetSnapshot(
+                            local_usage_mb=int(current_sample.get("local_usage_mb", 0) or 0),
+                            local_budget_mb=int(current_sample.get("local_budget_mb", 0) or 0),
+                            shared_usage_mb=int(current_sample.get("shared_usage_mb", 0) or 0),
+                            shared_budget_mb=int(current_sample.get("shared_budget_mb", 0) or 0),
+                            sampled_at=float(current_sample.get("timestamp", time.time()) or time.time()),
+                        ),
+                    )
                 previous_sample = current_sample
             except Exception as exc:
                 logger.debug("WDDM Watchdog sample failure: %s", exc)

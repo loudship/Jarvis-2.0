@@ -117,7 +117,39 @@ class GPULeaseManager:
             },
         )
         if self._guard.shared_pressure_active(sample):
-            self._emergency_preempt(reason="shared_pressure")
+            self.handle_emergency_evict(
+                reason="shared_pressure",
+                sample=sample,
+            )
+
+    def jarvis_gpu_usage_mb(self) -> int:
+        with self._lock:
+            return int(self.current_allocated_mb) + int(self.envelope.WDDM_OVERHEAD_MB)
+
+    def handle_emergency_evict(
+        self,
+        *,
+        reason: str,
+        sample: BudgetSnapshot | None = None,
+    ) -> None:
+        snapshot = sample
+        if snapshot is None:
+            with self._lock:
+                snapshot = self._latest_snapshot
+
+        umb.append_journal_event(
+            stream="glm",
+            event_type=events.GLM_EMERGENCY_EVICT,
+            aggregate_id="emergency_evict",
+            payload={
+                "reason": str(reason),
+                "local_usage_mb": int(snapshot.local_usage_mb) if snapshot is not None else int(self.jarvis_gpu_usage_mb()),
+                "local_budget_mb": int(snapshot.local_budget_mb) if snapshot is not None else 0,
+                "shared_usage_mb": int(snapshot.shared_usage_mb) if snapshot is not None else 0,
+                "shared_budget_mb": int(snapshot.shared_budget_mb) if snapshot is not None else 0,
+            },
+        )
+        self._emergency_preempt(reason=str(reason), drain_all=True)
 
     def release_lease(self, lease_id: str | None = None, reason: str = "caller_release", **kwargs) -> None:
         target = str(lease_id or kwargs.get("module_id") or "").strip()
@@ -379,19 +411,19 @@ class GPULeaseManager:
             sampled_at=time.time(),
         )
 
-    def _emergency_preempt(self, reason: str) -> None:
+    def _emergency_preempt(self, reason: str, *, drain_all: bool = False) -> None:
         with self._lock:
             leases = list(self._leases_by_id.values())
             adapters = dict(self._adapters)
             effective_budget = self._guard.effective_budget_mb(self._latest_snapshot)
-            if self._get_wddm_current_usage() <= effective_budget:
+            if not drain_all and self._get_wddm_current_usage() <= effective_budget:
                 return
         for candidate in build_preemption_candidates(leases, adapters):
             reclaimed = self._preempt_candidate(candidate.lease)
             if reclaimed <= 0:
                 continue
             with self._lock:
-                if self._get_wddm_current_usage() <= effective_budget:
+                if not drain_all and self._get_wddm_current_usage() <= effective_budget:
                     break
         logger.warning("GLM emergency preemption executed for reason=%s", reason)
 

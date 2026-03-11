@@ -11,8 +11,13 @@ from tests.glm.test_inference_router import FakeLeaseManager, FakeLlama, FakeWat
 
 
 class SequencedWatchdog(WDDMWatchdog):
-    def __init__(self, samples, on_shared_pressure, poll_interval_s: float = 0.01, shared_spike_mb: int = 500):
-        super().__init__(on_shared_pressure=on_shared_pressure, poll_interval_s=poll_interval_s, shared_spike_mb=shared_spike_mb)
+    def __init__(self, samples, on_shared_pressure, poll_interval_s: float = 0.01, shared_spike_mb: int = 500, **kwargs):
+        super().__init__(
+            on_shared_pressure=on_shared_pressure,
+            poll_interval_s=poll_interval_s,
+            shared_spike_mb=shared_spike_mb,
+            **kwargs,
+        )
         self._samples = list(samples)
 
     def _bind_dxgi(self) -> bool:
@@ -107,6 +112,24 @@ class WDDMWatchdogTests(unittest.TestCase):
             instance = FakeLlama.instances[-1]
             self.assertEqual([(-1, 288, 800)], instance._ctx.rm_calls)
             self.assertEqual([(0, 800, 1400, -512)], instance._ctx.shift_calls)
+
+    def test_watchdog_triggers_emergency_evict_on_non_jarvis_local_spike(self) -> None:
+        events: list[tuple[str, int]] = []
+        watchdog = SequencedWatchdog(
+            [
+                {"local_usage_mb": 4200, "local_budget_mb": 12000, "shared_usage_mb": 100, "shared_budget_mb": 16000, "timestamp": 1.0},
+                {"local_usage_mb": 6200, "local_budget_mb": 12000, "shared_usage_mb": 120, "shared_budget_mb": 16000, "timestamp": 2.0},
+                {"local_usage_mb": 6250, "local_budget_mb": 12000, "shared_usage_mb": 120, "shared_budget_mb": 16000, "timestamp": 3.0},
+            ],
+            on_shared_pressure=lambda _shared, _local: None,
+            on_emergency_evict=lambda reason, sample: events.append((reason, sample.local_usage_mb)),
+            jarvis_usage_provider=lambda: 4200,
+            local_spike_mb=768,
+        )
+        watchdog.start()
+        watchdog.join(timeout=1.0)
+
+        self.assertEqual([("non_jarvis_vram_spike", 6200)], events)
 
 
 if __name__ == "__main__":

@@ -502,9 +502,13 @@ class InferenceRouter:
         if active is None:
             return
         if self._watchdog is None:
+            emergency_handler = getattr(self.lease_manager, "handle_emergency_evict", None)
+            jarvis_usage_provider = getattr(self.lease_manager, "jarvis_gpu_usage_mb", None)
             self._watchdog = WDDMWatchdog(
                 on_shared_pressure=self.handle_shared_vram_pressure,
                 on_sample=self._emit_budget_sample,
+                on_emergency_evict=emergency_handler if callable(emergency_handler) else None,
+                jarvis_usage_provider=jarvis_usage_provider if callable(jarvis_usage_provider) else None,
                 poll_interval_s=0.1,
                 shared_spike_mb=self.shared_pressure_threshold_mb,
             )

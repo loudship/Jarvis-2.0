@@ -161,6 +161,40 @@ class LeaseManagerPhase1Tests(unittest.TestCase):
         self.assertEqual(["vision"], adapter.unloaded)
         self.assertNotIn("vision", manager.active_leases)
 
+    def test_emergency_evict_drains_all_best_effort_leases_and_journals_signal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            temp_umb = UMB_Daemon(str(Path(tmp_dir) / "glm_emergency.db"))
+            manager = GPULeaseManager()
+            flux_adapter = FakeAdapter(3000, offload_result=True)
+            vision_adapter = FakeAdapter(2500, offload_result=False)
+            manager.register_adapter("flux", flux_adapter)
+            manager.register_adapter("vision", vision_adapter)
+
+            with mock.patch("core.jarvis.glm.lease_manager.umb", temp_umb):
+                self.assertTrue(
+                    manager.request_legacy_lease(
+                        "flux",
+                        3000,
+                        priority="besteffort",
+                        backend="flux_diffusers",
+                        can_offload_to_host=True,
+                        requested_host_ram_mb=3000,
+                    )
+                )
+                self.assertTrue(manager.request_legacy_lease("vision", 2500, priority="besteffort", backend="llava"))
+                manager.handle_emergency_evict(
+                    reason="non_jarvis_vram_spike",
+                    sample=BudgetSnapshot(local_usage_mb=11000, local_budget_mb=12000, shared_usage_mb=100, shared_budget_mb=16000),
+                )
+                journal = temp_umb.read_journal()
+            temp_umb.shutdown()
+
+        self.assertEqual(["flux"], flux_adapter.offloaded)
+        self.assertEqual(["vision"], vision_adapter.offloaded)
+        self.assertEqual(["vision"], vision_adapter.unloaded)
+        self.assertEqual({}, manager.active_leases)
+        self.assertIn("glm.emergency_evict", [entry["event_type"] for entry in journal])
+
 
 if __name__ == "__main__":
     unittest.main()
