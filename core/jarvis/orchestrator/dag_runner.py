@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import json
 import logging
 import multiprocessing as mp
 import queue
 import threading
 import time
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from core.jarvis.orchestrator.gpu_lease import GpuLease
 from core.jarvis.orchestrator.node_registry import get_node_definition
 from core.jarvis.orchestrator.node_worker import run_node_process
 from core.jarvis.orchestrator.prefetcher import Prefetcher
-from core.jarvis.orchestrator.temp_cache import DEFAULT_CACHE_ROOT
+from core.jarvis.orchestrator.temp_cache import DEFAULT_CACHE_ROOT, TempCache
 from core.jarvis.umb.umb_daemon import umb
 
 logger = logging.getLogger("Matrix_DagRunner")
@@ -164,9 +167,15 @@ class DagRunner:
                 if not result.get("success"):
                     raise NodeProcessFailure.from_result(current_node, result)
 
-                manifests = list(result.get("outputs") or [])
-                outputs_by_node[node_id] = manifests
                 finished_at = float(result.get("finished_at") or time.time())
+                manifests = list(result.get("outputs") or [])
+                manifests = self._maybe_splice_generate_image_output(
+                    execution_id=execution_id,
+                    ui_session_id=ui_session_id,
+                    source_node=current_node,
+                    manifests=manifests,
+                )
+                outputs_by_node[node_id] = manifests
                 umb.upsert_pipeline_node_run(
                     execution_id,
                     node_id,
@@ -462,6 +471,167 @@ class DagRunner:
             with self._active_lock:
                 self._active_process = None
                 self._active_context = {}
+
+    def _maybe_splice_generate_image_output(
+        self,
+        *,
+        execution_id: str,
+        ui_session_id: str,
+        source_node: dict[str, Any],
+        manifests: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if str(source_node.get("template_id") or "") != "omni_agent":
+            return list(manifests)
+
+        response_manifest = next(
+            (item for item in manifests if str(item.get("output_port_id") or "") == "response"),
+            None,
+        )
+        request = self._parse_generate_image_request(response_manifest)
+        if request is None:
+            return list(manifests)
+
+        prompt = str(request["prompt"])
+        transient_node_id = f"{source_node['id']}_flux_{uuid4().hex[:8]}"
+        cache = TempCache(self.cache_root)
+        prompt_manifest = cache.write_artifact(
+            execution_id,
+            transient_node_id,
+            "prompt",
+            prompt,
+            "text",
+            summary="Transient FLUX prompt.",
+        )
+        flux_node_payload = {
+            "id": transient_node_id,
+            "template_id": "flux_generator",
+            "title": "FLUX Generator",
+            "config": {},
+            "runtime": get_node_definition("flux_generator").runtime_manifest(),
+        }
+        resolved_inputs = [
+            {
+                **prompt_manifest,
+                "source_node_id": str(source_node.get("id") or ""),
+                "source_port_id": "response",
+                "target_port_id": "prompt",
+                "port_type": "text",
+            }
+        ]
+
+        try:
+            result = self._execute_transient_node(
+                execution_id=execution_id,
+                ui_session_id=ui_session_id,
+                node_payload=flux_node_payload,
+                resolved_inputs=resolved_inputs,
+            )
+            if not result.get("success"):
+                raise NodeProcessFailure.from_result(flux_node_payload, result)
+            flux_outputs = list(result.get("outputs") or [])
+            image_manifest = next(
+                (item for item in flux_outputs if str(item.get("output_port_id") or "") == "image_path"),
+                None,
+            )
+            image_path = self._read_manifest_text(image_manifest).strip()
+            if not image_path:
+                raise RuntimeError("Transient FLUX execution returned no image path.")
+            image_file = Path(image_path).expanduser().resolve()
+            image_uri = image_file.as_uri()
+            markdown_text = f"![Generated Image]({image_uri})"
+            rewritten_response = cache.write_artifact(
+                execution_id,
+                str(source_node.get("id") or "omni_agent"),
+                "response",
+                markdown_text,
+                "text",
+                summary="Generated image ready.",
+                metadata={
+                    **dict(response_manifest.get("metadata") or {}),
+                    "render_as": "markdown",
+                    "replace_stream_key": f"{source_node['id']}.response",
+                    "generated_image_path": image_file.as_posix(),
+                    "generated_image_uri": image_uri,
+                    "source_action": "generate_image",
+                },
+            )
+        except Exception as exc:
+            logger.warning("DagRunner: image generation splice skipped for %s: %s", source_node.get("id"), exc)
+            return list(manifests)
+
+        updated: list[dict[str, Any]] = []
+        replaced = False
+        for manifest in manifests:
+            if str(manifest.get("output_port_id") or "") == "response":
+                updated.append(rewritten_response)
+                replaced = True
+            else:
+                updated.append(manifest)
+        if not replaced:
+            updated.append(rewritten_response)
+        return updated
+
+    def _execute_transient_node(
+        self,
+        *,
+        execution_id: str,
+        ui_session_id: str,
+        node_payload: dict[str, Any],
+        resolved_inputs: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        definition = get_node_definition(str(node_payload.get("template_id") or ""))
+        active_gpu = definition.device_preference.lower() == "gpu"
+        node_id = str(node_payload.get("id") or "")
+        if active_gpu and not self.lease.acquire(execution_id, node_id, definition.model_key, timeout=30.0):
+            raise RuntimeError(f"Timed out waiting for GPU lease for {node_id}.")
+
+        try:
+            return self._spawn_node_process(
+                execution_id=execution_id,
+                ui_session_id=ui_session_id,
+                node_payload=node_payload,
+                resolved_inputs=resolved_inputs,
+                timeout_sec=int(definition.timeout_sec),
+                next_node=None,
+            )
+        finally:
+            if active_gpu:
+                self.lease.hard_purge(definition.model_key, reason="node_exit")
+                self.lease.release(execution_id, node_id)
+
+    @staticmethod
+    def _parse_generate_image_request(manifest: dict[str, Any] | None) -> dict[str, str] | None:
+        if not manifest:
+            return None
+        raw_text = DagRunner._read_manifest_text(manifest).strip()
+        if not raw_text:
+            return None
+        try:
+            payload = json.loads(raw_text)
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if set(payload.keys()) != {"action", "prompt"}:
+            return None
+        if str(payload.get("action") or "") != "generate_image":
+            return None
+        prompt = str(payload.get("prompt") or "").strip()
+        if not prompt:
+            return None
+        return {"action": "generate_image", "prompt": prompt}
+
+    @staticmethod
+    def _read_manifest_text(manifest: dict[str, Any] | None) -> str:
+        if not manifest:
+            return ""
+        file_path = str(manifest.get("file_path") or "").strip()
+        if not file_path:
+            return ""
+        try:
+            return Path(file_path).read_text(encoding="utf-8")
+        except Exception:
+            return ""
 
     @staticmethod
     def _terminate_process(process) -> None:

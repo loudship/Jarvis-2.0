@@ -53,7 +53,7 @@ class TempCache:
         return {
             "output_port_id": port_id,
             "payload_type": str(payload_type or "text").lower(),
-            "file_path": str(path.resolve()),
+            "file_path": path.resolve().as_posix(),
             "summary": str(summary or "").strip(),
             "metadata": dict(metadata or {}),
             "timestamp": time.time(),
@@ -110,3 +110,4 @@ class TempCache:
 
 
 __all__ = ["DEFAULT_CACHE_ROOT", "TempCache"]
+
