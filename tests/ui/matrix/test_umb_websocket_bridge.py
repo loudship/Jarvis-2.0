@@ -96,6 +96,8 @@ class MatrixUmbWebSocketBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("draft_node", bootstrap["payload"]["pipeline_node_runs"][0]["node_id"])
             self.assertEqual("AGENT_STATE_CHANGE", bootstrap["payload"]["system_events"][-1]["event_type"])
             self.assertTrue(bootstrap["payload"]["journal_events"])
+            self.assertIn("hardware_snapshot", bootstrap["payload"])
+            self.assertIn("system_ram_total_mb", bootstrap["payload"]["hardware_snapshot"])
 
             self.daemon.append_journal_event(
                 stream="pipeline",
@@ -104,8 +106,15 @@ class MatrixUmbWebSocketBridgeTests(unittest.IsolatedAsyncioTestCase):
                 payload={"execution_id": "exec-bridge-1", "status": "running", "current_node_id": "draft_node"},
             )
 
-            pushed = json.loads(await asyncio.wait_for(websocket.recv(), timeout=2.0))
-            self.assertEqual("journal.event", pushed["type"])
+            pushed = None
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while asyncio.get_running_loop().time() < deadline:
+                candidate = json.loads(await asyncio.wait_for(websocket.recv(), timeout=2.0))
+                if candidate["type"] == "journal.event":
+                    pushed = candidate
+                    break
+
+            self.assertIsNotNone(pushed)
             self.assertEqual("pipeline.execution.updated", pushed["payload"]["event_type"])
             self.assertEqual("running", pushed["payload"]["payload"]["status"])
 

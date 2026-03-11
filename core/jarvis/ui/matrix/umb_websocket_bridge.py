@@ -9,6 +9,11 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
+try:
+    import psutil
+except Exception:  # pragma: no cover
+    psutil = None  # type: ignore[assignment]
+
 from websockets.asyncio.server import serve
 
 from core.jarvis.umb.umb_daemon import UMB_Daemon, umb
@@ -23,6 +28,11 @@ class BridgeConfig:
     system_event_limit: int = 120
     pipeline_result_limit: int = 120
     journal_history_limit: int = 180
+    telemetry_interval_s: float = 0.5
+    system_ram_total_mb: int = 65536
+    gpu_vram_total_mb: int = 12288
+    gpu_safe_budget_mb: int = 11488
+    watchdog_threshold_mb: int = 2048
 
     @property
     def ws_url(self) -> str:
@@ -42,6 +52,7 @@ class MatrixUmbWebSocketBridge:
         self._thread: threading.Thread | None = None
         self._server = None
         self._subscriber = None
+        self._telemetry_task: asyncio.Task[None] | None = None
         self._client_queues: set[asyncio.Queue[str]] = set()
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=int(self.config.journal_history_limit))
         self._state_lock = threading.RLock()
@@ -89,10 +100,15 @@ class MatrixUmbWebSocketBridge:
     async def _serve(self) -> None:
         self._prime_recent_events()
         self._subscriber = self.umb.subscribe_journal(self._handle_journal_event)
+        self._telemetry_task = asyncio.create_task(self._telemetry_loop(), name="Matrix_UmbTelemetry")
         async with serve(self._handle_client, self.config.host, self.config.port):
             logger.info("Matrix UMB websocket bridge online at %s", self.config.ws_url)
             self._ready.set()
             await self._wait_for_stop()
+        if self._telemetry_task is not None:
+            self._telemetry_task.cancel()
+            await asyncio.gather(self._telemetry_task, return_exceptions=True)
+            self._telemetry_task = None
         if self._subscriber is not None:
             try:
                 self.umb.unsubscribe_journal(self._subscriber)
@@ -121,12 +137,25 @@ class MatrixUmbWebSocketBridge:
         loop.call_soon_threadsafe(self._queue_broadcast, normalized)
 
     def _queue_broadcast(self, event: dict[str, Any]) -> None:
-        message = json.dumps({"type": "journal.event", "payload": event}, ensure_ascii=False)
+        self._queue_broadcast_message({"type": "journal.event", "payload": event})
+
+    def _queue_broadcast_message(self, payload: dict[str, Any]) -> None:
+        message = json.dumps(payload, ensure_ascii=False)
         for client_queue in list(self._client_queues):
             try:
                 client_queue.put_nowait(message)
             except Exception:
                 continue
+
+    async def _telemetry_loop(self) -> None:
+        last_payload: str | None = None
+        while not self._stopped.is_set():
+            payload = self._snapshot_hardware()
+            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+            if encoded != last_payload:
+                last_payload = encoded
+                self._queue_broadcast_message({"type": "bridge.telemetry", "payload": payload})
+            await asyncio.sleep(max(0.25, float(self.config.telemetry_interval_s)))
 
     async def _handle_client(self, websocket) -> None:
         client_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=256)
@@ -149,6 +178,7 @@ class MatrixUmbWebSocketBridge:
             "pipeline_results": self._snapshot_pipeline_results(),
             "system_events": self._snapshot_system_events(),
             "journal_events": list(self._recent_events),
+            "hardware_snapshot": self._snapshot_hardware(),
             "generated_at": time.time(),
         }
 
@@ -164,6 +194,97 @@ class MatrixUmbWebSocketBridge:
             self._recent_events.clear()
             for event in events[-int(self.config.journal_history_limit) :]:
                 self._recent_events.append(dict(event))
+
+    def _latest_recent_payload(self, *event_types: str) -> dict[str, Any]:
+        targets = {str(event_type or "").strip() for event_type in event_types if str(event_type or "").strip()}
+        if not targets:
+            return {}
+        with self._state_lock:
+            recent_events = list(self._recent_events)
+        for event in reversed(recent_events):
+            if str(event.get("event_type") or "") not in targets:
+                continue
+            payload = event.get("payload")
+            if isinstance(payload, dict):
+                return dict(payload)
+        return {}
+
+    @staticmethod
+    def _sample_cpu_activity() -> dict[str, Any]:
+        if psutil is None:
+            return {
+                "cpu_cores": [0.0] * 16,
+                "cpu_active": [False] * 16,
+                "cpu_ccd0_avg": 0.0,
+                "cpu_ccd1_avg": 0.0,
+            }
+
+        logical = list(psutil.cpu_percent(interval=None, percpu=True))
+        if not logical:
+            cores = [0.0] * 16
+        elif len(logical) >= 32:
+            cores = [float(logical[index] + logical[index + 16]) / 2.0 for index in range(16)]
+        elif len(logical) >= 16:
+            cores = [float(value) for value in logical[:16]]
+        else:
+            cores = [float(value) for value in logical]
+            cores.extend([0.0] * (16 - len(cores)))
+
+        cores = [round(value, 2) for value in cores[:16]]
+        ccd0 = cores[:8]
+        ccd1 = cores[8:16]
+        return {
+            "cpu_cores": cores,
+            "cpu_active": [value >= 12.0 for value in cores],
+            "cpu_ccd0_avg": round(sum(ccd0) / max(1, len(ccd0)), 2),
+            "cpu_ccd1_avg": round(sum(ccd1) / max(1, len(ccd1)), 2),
+        }
+
+    def _snapshot_hardware(self) -> dict[str, Any]:
+        cpu_payload = self._sample_cpu_activity()
+        memory_total_mb = int(self.config.system_ram_total_mb)
+        memory_used_mb = 0
+        if psutil is not None:
+            try:
+                virtual_memory = psutil.virtual_memory()
+                memory_total_mb = int(getattr(virtual_memory, "total", 0) // (1024 * 1024) or memory_total_mb)
+                memory_used_mb = int(getattr(virtual_memory, "used", 0) // (1024 * 1024))
+            except Exception:
+                memory_used_mb = 0
+
+        vram_payload = self._latest_recent_payload("glm.wddm.sampled", "VRAM_ARBITER_ALERT", "glm.emergency_evict")
+        local_usage_mb = int(vram_payload.get("local_usage_mb", vram_payload.get("usage_mb", 0)) or 0)
+        local_budget_mb = int(vram_payload.get("local_budget_mb", vram_payload.get("budget_mb", 0)) or 0)
+        shared_usage_mb = int(vram_payload.get("shared_usage_mb", 0) or 0)
+        shared_budget_mb = int(vram_payload.get("shared_budget_mb", 0) or 0)
+
+        try:
+            from core.jarvis.glm.lease_manager import glm
+
+            jarvis_vram_mb = int(getattr(glm, "jarvis_gpu_usage_mb", lambda: 0)() or 0)
+            safe_budget_mb = int(getattr(getattr(glm, "envelope", object()), "SAFE_BUDGET_MB", self.config.gpu_safe_budget_mb) or self.config.gpu_safe_budget_mb)
+            total_vram_mb = int(getattr(getattr(glm, "envelope", object()), "TOTAL_VRAM_MB", self.config.gpu_vram_total_mb) or self.config.gpu_vram_total_mb)
+        except Exception:
+            jarvis_vram_mb = 0
+            safe_budget_mb = int(self.config.gpu_safe_budget_mb)
+            total_vram_mb = int(self.config.gpu_vram_total_mb)
+
+        non_jarvis_vram_mb = max(0, int(local_usage_mb) - int(jarvis_vram_mb))
+        return {
+            **cpu_payload,
+            "system_ram_used_mb": int(memory_used_mb),
+            "system_ram_total_mb": int(memory_total_mb or self.config.system_ram_total_mb),
+            "gpu_vram_used_mb": int(local_usage_mb),
+            "gpu_vram_total_mb": int(total_vram_mb),
+            "gpu_safe_budget_mb": int(safe_budget_mb),
+            "gpu_local_budget_mb": int(local_budget_mb or total_vram_mb),
+            "gpu_shared_used_mb": int(shared_usage_mb),
+            "gpu_shared_budget_mb": int(shared_budget_mb),
+            "jarvis_vram_mb": int(jarvis_vram_mb),
+            "non_jarvis_vram_mb": int(non_jarvis_vram_mb),
+            "watchdog_threshold_mb": int(self.config.watchdog_threshold_mb),
+            "timestamp": time.time(),
+        }
 
     def _snapshot_pipeline_executions(self) -> list[dict[str, Any]]:
         rows = self.umb.execute_read(

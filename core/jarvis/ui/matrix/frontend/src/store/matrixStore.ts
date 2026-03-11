@@ -12,5 +12,11 @@ export type {
   SyntheticExecutionState,
   SyntheticNodeState,
 } from './executionStore'
-export { useOverlayStore } from './overlayStore'
+export {
+  useOverlayStore,
+  selectIsWatchdogEmergency,
+  selectRamUsageRatio,
+  selectVramUsageRatio,
+} from './overlayStore'
+export type { HardwareEnvelope, OverlayPanel } from './overlayStore'
 export { useTransportStore } from './transportStore'

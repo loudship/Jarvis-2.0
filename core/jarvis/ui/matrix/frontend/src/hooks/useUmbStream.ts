@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 
-import type { BridgeBootstrapPayload, BridgeMessage, JournalEvent } from '../types/bridge'
+import type { BridgeBootstrapPayload, BridgeMessage, BridgeTelemetryPayload, JournalEvent } from '../types/bridge'
 import { useCanvasStore, useExecutionStore, useOverlayStore, useTransportStore } from '../store/matrixStore'
 
 const DEFAULT_BRIDGE_URL = import.meta.env.VITE_UMB_WS_URL ?? 'ws://127.0.0.1:8765'
@@ -24,6 +24,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
   const frameRef = useRef<number | null>(null)
   const queuedEventsRef = useRef<JournalEvent[]>([])
   const pendingBootstrapRef = useRef<BridgeBootstrapPayload | null>(null)
+  const pendingTelemetryRef = useRef<BridgeTelemetryPayload | null>(null)
 
   useEffect(() => {
     let disposed = false
@@ -52,6 +53,12 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         useOverlayStore.getState().ingestBootstrap(pendingBootstrap)
         useCanvasStore.getState().syncFromExecutionState(useExecutionStore.getState())
         useTransportStore.getState().noteBootstrap()
+      }
+
+      const pendingTelemetry = pendingTelemetryRef.current
+      if (pendingTelemetry) {
+        pendingTelemetryRef.current = null
+        useOverlayStore.getState().ingestTelemetry(pendingTelemetry)
       }
 
       const queuedEvents = queuedEventsRef.current
@@ -98,6 +105,11 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
           if (parsed.type === 'journal.event') {
             queuedEventsRef.current.push(parsed.payload as JournalEvent)
             useTransportStore.getState().noteBufferedEvents(1)
+            scheduleFlush()
+            return
+          }
+          if (parsed.type === 'bridge.telemetry') {
+            pendingTelemetryRef.current = parsed.payload as BridgeTelemetryPayload
             scheduleFlush()
           }
         } catch (_error) {

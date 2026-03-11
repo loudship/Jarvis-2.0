@@ -82,29 +82,29 @@ export function buildFlowGraph(
         draggable: false,
         selectable: true,
         data: {
-          projectionId: projection.projectionId,
           executionId: projection.executionId,
           nodeId: node.id,
           title: node.title,
           templateId: node.templateId,
           ports: node.ports,
-          role: node.role,
+          kind: node.role,
           laneKey: projection.laneKey,
           ordinal: node.ordinal,
         },
       })
     }
     for (const edge of projection.edges) {
+      const isActive = ['running', 'starting'].includes(String(projection.status).toLowerCase())
       edges.push({
         id: `${projection.projectionId}:${edge.id}`,
         source: `${projection.projectionId}:${edge.source}`,
         target: `${projection.projectionId}:${edge.target}`,
         sourceHandle: edge.sourceHandle,
         targetHandle: edge.targetHandle,
-        style: {
-          stroke: 'rgba(77, 228, 255, 0.58)',
-          strokeWidth: 1.4,
-        },
+        animated: isActive,
+        className: isActive
+          ? 'stroke-violet-400/70 stroke-[1.7px] drop-shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+          : 'stroke-cyan-300/42 stroke-[1.4px]',
       })
     }
   }

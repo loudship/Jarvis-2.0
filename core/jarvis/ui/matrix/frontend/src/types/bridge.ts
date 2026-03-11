@@ -118,12 +118,32 @@ export interface BridgeBootstrapPayload {
   pipeline_results: PipelineResult[]
   system_events: SystemEvent[]
   journal_events: JournalEvent[]
+  hardware_snapshot?: BridgeTelemetryPayload
   generated_at: number
 }
 
 export interface BridgeMessage<T = unknown> {
   type: string
   payload: T
+}
+
+export interface BridgeTelemetryPayload {
+  cpu_cores?: number[]
+  cpu_active?: boolean[]
+  cpu_ccd0_avg?: number
+  cpu_ccd1_avg?: number
+  system_ram_used_mb?: number
+  system_ram_total_mb?: number
+  gpu_vram_used_mb?: number
+  gpu_vram_total_mb?: number
+  gpu_safe_budget_mb?: number
+  gpu_local_budget_mb?: number
+  gpu_shared_used_mb?: number
+  gpu_shared_budget_mb?: number
+  jarvis_vram_mb?: number
+  non_jarvis_vram_mb?: number
+  watchdog_threshold_mb?: number
+  timestamp?: number
 }
 
 export type LaneKey =
