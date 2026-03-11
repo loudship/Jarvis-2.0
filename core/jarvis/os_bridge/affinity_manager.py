@@ -889,6 +889,80 @@ class AffinityManager:
         """Backward-compatible alias for background lane calls."""
         return self.enforce_thread_background()
 
+    def enforce_background_for_tid(self, tid: int) -> bool:
+        if self.kernel32 is None:
+            return False
+        handle = self.kernel32.OpenThread(
+            THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION | THREAD_SET_LIMITED_INFORMATION,
+            False,
+            int(tid),
+        )
+        if not handle:
+            return False
+        try:
+            affinity_ok = self._set_affinity_on_handle(handle, self.CCD1_MASK, f"tid_bg:{tid}")
+            priority_ok = self._set_priority_on_handle(
+                handle,
+                THREAD_MODE_BACKGROUND_BEGIN,
+                f"tid_bg:{tid}",
+                ignore_errors=(401,),
+            )
+            return affinity_ok and priority_ok
+        finally:
+            try:
+                self.kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+    def clear_background_for_tid(self, tid: int) -> bool:
+        if self.kernel32 is None:
+            return False
+        handle = self.kernel32.OpenThread(
+            THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION | THREAD_SET_LIMITED_INFORMATION,
+            False,
+            int(tid),
+        )
+        if not handle:
+            return False
+        try:
+            return self._set_priority_on_handle(
+                handle,
+                THREAD_MODE_BACKGROUND_END,
+                f"tid_clear_bg:{tid}",
+                ignore_errors=(401,),
+            )
+        finally:
+            try:
+                self.kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+    def enforce_realtime_for_tid(self, tid: int) -> bool:
+        if self.kernel32 is None:
+            return False
+        handle = self.kernel32.OpenThread(
+            THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION | THREAD_SET_LIMITED_INFORMATION,
+            False,
+            int(tid),
+        )
+        if not handle:
+            return False
+        try:
+            self._set_priority_on_handle(
+                handle,
+                THREAD_MODE_BACKGROUND_END,
+                f"tid_rt_end:{tid}",
+                ignore_errors=(401,),
+            )
+            affinity_ok = self._set_affinity_on_handle(handle, self.CCD0_PHYSICAL_MASK, f"tid_rt:{tid}")
+            priority_ok = self._set_priority_on_handle(handle, THREAD_PRIORITY_HIGHEST, f"tid_rt:{tid}")
+            return affinity_ok and priority_ok
+        finally:
+            try:
+                self.kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
 
 affinity = AffinityManager()
 

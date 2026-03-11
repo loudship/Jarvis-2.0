@@ -1,28 +1,19 @@
-import ctypes
 import logging
 import os
-from ctypes import wintypes
 from typing import Optional
+
+from core.jarvis.os_bridge.qos_controller import QoSController
+from core.jarvis.os_bridge.win32 import avrt as avrt_win32
+from core.jarvis.os_bridge.win32.kernel32 import (
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE as PROCESS_POWER_THROTTLING_STATE_STRUCT,
+)
 
 logger = logging.getLogger("OS_Bridge_Scheduler")
 
-# Windows API Constants
-PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1
-PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
-PROCESS_POWER_THROTTLING_STATE = 0x1F
-IDLE_PRIORITY_CLASS = 0x00000040
-
-
-class PROCESS_POWER_THROTTLING_STATE_STRUCT(ctypes.Structure):
-    _fields_ = [
-        ("Version", wintypes.ULONG),
-        ("ControlMask", wintypes.ULONG),
-        ("StateMask", wintypes.ULONG),
-    ]
-
-
-# Backward-compatible alias for existing imports.
 PowerThrottlingState = PROCESS_POWER_THROTTLING_STATE_STRUCT
+_qos_controller = QoSController()
 
 
 def _is_windows() -> bool:
@@ -39,45 +30,8 @@ def enable_efficiency_mode() -> bool:
         return False
 
     try:
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.GetCurrentProcess()
-
-        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        kernel32.SetPriorityClass.restype = wintypes.BOOL
-        kernel32.SetProcessInformation.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-        ]
-        kernel32.SetProcessInformation.restype = wintypes.BOOL
-
-        # 1. Set Priority to IDLE (Low impact)
-        priority_ok = bool(kernel32.SetPriorityClass(handle, IDLE_PRIORITY_CLASS))
-
-        # 2. Apply Power Throttling (EcoQoS)
-        state = PROCESS_POWER_THROTTLING_STATE_STRUCT(
-            PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        )
-
-        res = bool(
-            kernel32.SetProcessInformation(
-                handle,
-                PROCESS_POWER_THROTTLING_STATE,
-                ctypes.byref(state),
-                ctypes.sizeof(state),
-            )
-        )
-
-        if res and priority_ok:
-            logger.info("EcoQoS: Efficiency Mode Engaged.")
-            return True
-
-        logger.warning("EcoQoS Failed: %s", ctypes.GetLastError())
-        return False
-
+        decision = _qos_controller.apply_background_policy(os.getpid(), None, "enable_efficiency_mode")
+        return bool(decision.ecoqos_enabled or decision.background_lane)
     except Exception as exc:
         logger.error("Scheduler Fault: %s", exc)
         return False
@@ -93,21 +47,19 @@ def set_mmcss_priority(profile: str = "Pro Audio") -> Optional[int]:
         return None
 
     try:
-        task_index = ctypes.c_ulong(0)
-        avrt = ctypes.windll.avrt
-        avrt.AvSetMmThreadCharacteristicsW.argtypes = [
-            ctypes.c_wchar_p,
-            ctypes.POINTER(ctypes.c_ulong),
-        ]
-        avrt.AvSetMmThreadCharacteristicsW.restype = wintypes.HANDLE
+        dll = avrt_win32.bind()
+        if dll is None:
+            return None
+        import ctypes
 
-        handle = avrt.AvSetMmThreadCharacteristicsW(profile, ctypes.byref(task_index))
+        task_index = ctypes.c_ulong(0)
+        handle = dll.AvSetMmThreadCharacteristicsW(profile, ctypes.byref(task_index))
         if handle:
             logger.info("MMCSS: Pro Audio Priority Granted.")
             return int(handle)
 
         if profile != "Audio":
-            fallback = avrt.AvSetMmThreadCharacteristicsW("Audio", ctypes.byref(task_index))
+            fallback = dll.AvSetMmThreadCharacteristicsW("Audio", ctypes.byref(task_index))
             if fallback:
                 logger.info("MMCSS: Audio Priority Granted (fallback).")
                 return int(fallback)
@@ -130,10 +82,13 @@ def revert_mmcss(handle: int) -> bool:
         return False
 
     try:
-        avrt = ctypes.windll.avrt
-        avrt.AvRevertMmThreadCharacteristics.argtypes = [wintypes.HANDLE]
-        avrt.AvRevertMmThreadCharacteristics.restype = wintypes.BOOL
-        return bool(avrt.AvRevertMmThreadCharacteristics(wintypes.HANDLE(handle)))
+        dll = avrt_win32.bind()
+        if dll is None:
+            return False
+        import ctypes
+        from ctypes import wintypes
+
+        return bool(dll.AvRevertMmThreadCharacteristics(wintypes.HANDLE(handle)))
     except Exception:
         return False
 
@@ -147,5 +102,4 @@ __all__ = [
     "revert_mmcss",
     "PROCESS_POWER_THROTTLING_CURRENT_VERSION",
     "PROCESS_POWER_THROTTLING_EXECUTION_SPEED",
-    "PROCESS_POWER_THROTTLING_STATE",
 ]

@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from core.jarvis.os_bridge.affinity_manager import affinity
+from core.jarvis.umb.journal import MemoryBusJournal
+from core.jarvis.umb.replay import replay_events
 
 logger = logging.getLogger("UMB_Daemon")
 
@@ -34,6 +36,7 @@ class UMB_Daemon:
 
         self._reader_conn = self._create_reader_connection()
         self._bootstrap_schema()
+        self.journal = MemoryBusJournal(db_path=self.db_path)
 
         self._writer_thread = threading.Thread(target=self._committer_loop, daemon=True, name="UMB_Writer_Thread")
         self._writer_thread.start()
@@ -289,6 +292,16 @@ class UMB_Daemon:
         self._write_queue.join()
 
     def log_event(self, event_type: str, data: Any):
+        payload_dict = data if isinstance(data, dict) else {"message": data}
+        self.append_journal_event(
+            stream=self._derive_stream_name(event_type),
+            event_type=event_type,
+            aggregate_id=str(payload_dict.get("module_id") or payload_dict.get("execution_id") or event_type),
+            payload=payload_dict,
+        )
+        if self._is_journal_only_event(event_type):
+            return
+
         payload = json.dumps(data, ensure_ascii=False) if not isinstance(data, str) else data
         text_payload = None
         if str(event_type or "") == "voice_transcription":
@@ -303,6 +316,42 @@ class UMB_Daemon:
 
     def emit_telemetry(self, event_type: str, data: Any) -> None:
         self.log_event(event_type, data)
+
+    @staticmethod
+    def _derive_stream_name(event_type: str) -> str:
+        value = str(event_type or "").strip().lower()
+        if "." in value:
+            return value.split(".", 1)[0]
+        if "_" in value:
+            return value.split("_", 1)[0]
+        return "system"
+
+    @staticmethod
+    def _is_journal_only_event(event_type: str) -> bool:
+        value = str(event_type or "").strip().lower()
+        return value.startswith("os.") or value.startswith("glm.")
+
+    def append_journal_event(
+        self,
+        stream: str,
+        event_type: str,
+        aggregate_id: str,
+        payload: Dict[str, Any],
+        *,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> int:
+        return self.journal.append(
+            stream=stream,
+            event_type=event_type,
+            aggregate_id=aggregate_id,
+            payload=payload,
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+        )
+
+    def read_journal(self, sequence_id: int = 0, stream: str | None = None) -> list[dict[str, Any]]:
+        return replay_events(self.journal.read_since(sequence_id=sequence_id, stream=stream))
 
     def execute_read(self, query: str, params: Tuple[Any, ...] = ()) -> List[sqlite3.Row]:
         with self._read_lock:
@@ -541,6 +590,10 @@ class UMB_Daemon:
             self._writer_thread.join(timeout=5.0)
         try:
             self._reader_conn.close()
+        except Exception:
+            pass
+        try:
+            self.journal.close()
         except Exception:
             pass
 

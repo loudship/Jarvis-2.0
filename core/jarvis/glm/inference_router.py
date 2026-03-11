@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 from uuid import uuid4
 
+from core.jarvis.glm.contracts import BudgetSnapshot, LeasePriority, LeaseRequest
+from core.jarvis.glm.residency_adapters import InferenceRouterResidencyAdapter
 from core.jarvis.glm.vram_arbiter import glm as default_glm
 from core.jarvis.glm.wddm_watchdog import WDDMWatchdog
 from core.jarvis.umb.umb_daemon import umb
@@ -135,6 +137,35 @@ class InferenceRouter:
         self._vision_chat_handler: Any | None = None
         self._vision_model_key = ""
         self.active_model_type = "none"
+        self._residency_adapter = InferenceRouterResidencyAdapter(self)
+
+    @staticmethod
+    def _supports_true_host_offload(backend: str) -> bool:
+        return str(backend or "").strip().lower() == "flux_diffusers"
+
+    def _register_glm_adapter(self, model_key: str) -> None:
+        register_fn = getattr(self.lease_manager, "register_adapter", None)
+        if callable(register_fn):
+            try:
+                register_fn(str(model_key), self._residency_adapter)
+            except Exception:
+                logger.debug("Router: GLM adapter registration failed for %s.", model_key, exc_info=True)
+
+    def _emit_budget_sample(self, sample: BudgetSnapshot) -> None:
+        handle_sample = getattr(self.lease_manager, "handle_wddm_sample", None)
+        if callable(handle_sample):
+            try:
+                handle_sample(sample)
+            except Exception:
+                logger.debug("Router: WDDM sample delivery failed.", exc_info=True)
+
+    def _note_lease_activity(self, model_key: str) -> None:
+        touch_fn = getattr(self.lease_manager, "touch_lease", None)
+        if callable(touch_fn):
+            try:
+                touch_fn(str(model_key))
+            except Exception:
+                logger.debug("Router: lease activity touch failed for %s.", model_key, exc_info=True)
 
     def _resolve_manifest(
         self,
@@ -396,8 +427,45 @@ class InferenceRouter:
             logger.error("Router: GLM request_lease API unavailable.")
             return False
 
+        manifest = dict(self.registry.get(model_key, {}))
+        backend = str(manifest.get("backend") or "").strip().lower() or "legacy"
+        lease_request = LeaseRequest(
+            lease_id=str(model_key),
+            module_id=str(model_key),
+            model_key=str(model_key),
+            backend=backend,
+            priority=LeasePriority.coerce(priority),
+            requested_vram_mb=int(requested_mb),
+            requested_host_ram_mb=int(requested_mb if self._supports_true_host_offload(backend) else 0),
+            can_offload_to_host=self._supports_true_host_offload(backend),
+            requested_at=time.time(),
+            deadline_ms=self.eviction_deadline_ms,
+        )
+
         try:
-            return bool(request_fn(module_id=model_key, requested_mb=int(requested_mb), priority=str(priority)))
+            decision = request_fn(request=lease_request)
+            if hasattr(decision, "granted"):
+                return bool(decision.granted)
+            if isinstance(decision, bool):
+                return decision
+        except TypeError:
+            pass
+        except Exception as exc:
+            logger.error("Router: GLM typed lease request failed for %s: %s", model_key, exc)
+            return False
+
+        try:
+            return bool(
+                request_fn(
+                    module_id=model_key,
+                    requested_mb=int(requested_mb),
+                    priority=str(priority),
+                    backend=backend,
+                    can_offload_to_host=self._supports_true_host_offload(backend),
+                    requested_host_ram_mb=int(requested_mb if self._supports_true_host_offload(backend) else 0),
+                    deadline_ms=self.eviction_deadline_ms,
+                )
+            )
         except TypeError:
             pass
 
@@ -436,6 +504,7 @@ class InferenceRouter:
         if self._watchdog is None:
             self._watchdog = WDDMWatchdog(
                 on_shared_pressure=self.handle_shared_vram_pressure,
+                on_sample=self._emit_budget_sample,
                 poll_interval_s=0.1,
                 shared_spike_mb=self.shared_pressure_threshold_mb,
             )
@@ -885,7 +954,8 @@ class InferenceRouter:
         model_type = self._model_type_for_backend(backend)
 
         if lane_value == "realtime":
-            self._evict_non_realtime()
+            if not hasattr(self.lease_manager, "register_adapter"):
+                self._evict_non_realtime()
 
         reload_existing = False
         with self._lock:
@@ -908,6 +978,7 @@ class InferenceRouter:
                     self.active_model_type = "flux"
                 else:
                     self._refresh_active_model_type_locked()
+                self._note_lease_activity(model_key)
                 return True
             if existing_meta is not None:
                 reload_existing = True
@@ -938,6 +1009,7 @@ class InferenceRouter:
         if target == "gpu" and footprint_mb > 0 and not self._within_functional_vram_threshold(model_key, footprint_mb):
             return False
 
+        self._register_glm_adapter(model_key)
         if not self._request_lease(model_key=model_key, requested_mb=footprint_mb, priority=lane_value):
             logger.error("Router: Lease denied for %s.", model_key)
             return False
@@ -1030,7 +1102,7 @@ class InferenceRouter:
         logger.info("Router: %s resident via llama-cpp on %s.", physical_model_id, target.upper())
         return True
 
-    def unload_model(self, model_id: str) -> None:
+    def unload_model(self, model_id: str, release_lease: bool = True) -> None:
         model_key = str(model_id)
         with self._lock:
             model_meta = dict(self.loaded_models.get(model_key, {}))
@@ -1128,7 +1200,7 @@ class InferenceRouter:
             gc.collect()
             self._empty_torch_cache()
 
-        if target == "gpu" and footprint_mb > 0:
+        if release_lease and target == "gpu" and footprint_mb > 0:
             self._release_lease(model_key)
 
         with self._lock:
