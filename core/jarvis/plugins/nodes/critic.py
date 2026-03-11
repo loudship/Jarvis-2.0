@@ -16,6 +16,7 @@ class CriticNodePlugin(BaseNodePlugin):
     model_key = "critic/default"
     router_model_id = "qwen2.5:7b"
     prefetch_key = "critic/default"
+    footprint_mb = 512
     timeout_sec = 150
 
     input_ports = (PluginPortSpec("draft", "Draft", "input", "text", required=True),)

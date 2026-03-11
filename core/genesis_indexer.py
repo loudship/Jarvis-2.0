@@ -391,7 +391,7 @@ def main() -> None:
     else:
         root = Path.cwd() / "Jarvis"
     workspace = root / "workspace" / "genesis"
-    db_path = root / "db" / "umb.sqlite"
+    db_path = root / "data" / "jarvis_core.db"
     model_dir = root / "models" / "llm"
     pipe_name = r"\\.\pipe\JarvisSandboxIPC" if os.name == "nt" else str(root / "JarvisSandboxIPC")
 

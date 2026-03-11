@@ -15,6 +15,7 @@ class NodeExecutionDefinition:
     model_key: str = ""
     router_model_id: str = ""
     prefetch_key: str = ""
+    footprint_mb: int = 0
     timeout_sec: int = 120
     artifact_mode: str = "file_pointer"
     input_ports: tuple[str, ...] = field(default_factory=tuple)
@@ -27,6 +28,7 @@ class NodeExecutionDefinition:
             "device_preference": self.device_preference,
             "model_key": self.model_key,
             "prefetch_key": self.prefetch_key,
+            "footprint_mb": int(self.footprint_mb),
             "timeout_sec": int(self.timeout_sec),
             "artifact_mode": self.artifact_mode,
         }
@@ -34,11 +36,15 @@ class NodeExecutionDefinition:
     def router_manifest(self) -> dict[str, Any] | None:
         if not self.model_key or not self.router_model_id:
             return None
+        target = self.device_preference.lower()
+        footprint_mb = int(self.footprint_mb or 0)
+        if target == "gpu":
+            footprint_mb = max(512, footprint_mb)
         return {
             "id": self.router_model_id,
-            "footprint_mb": 0,
+            "footprint_mb": footprint_mb,
             "lane": "matrix",
-            "target": self.device_preference.lower(),
+            "target": target,
             "label": self.title,
         }
 
@@ -53,6 +59,7 @@ def _definition_from_plugin(plugin) -> NodeExecutionDefinition:
         model_key=str(plugin.model_key or ""),
         router_model_id=str(plugin.router_model_id or ""),
         prefetch_key=str(plugin.prefetch_key or ""),
+        footprint_mb=int(getattr(plugin, "footprint_mb", 0) or 0),
         timeout_sec=int(plugin.timeout_sec),
         artifact_mode=str(plugin.artifact_mode or "file_pointer"),
         input_ports=tuple(port.port_id for port in plugin.input_ports),

@@ -249,7 +249,7 @@ class VRAMGuard:
             headroom_mb: Optional[int] = None
             if self.event_handle and os.name == "nt":
                 # Wait for budget change notification event
-                WAIT_OBJECT_0 = 127.0.0.1000
+                WAIT_OBJECT_0 = 0
                 kernel32 = ctypes.windll.kernel32
                 status = kernel32.WaitForSingleObject(ctypes.c_void_p(self.event_handle), 5000)
                 if status == WAIT_OBJECT_0:
@@ -398,7 +398,7 @@ def get_db_path() -> Optional[str]:
     Returns
     -------
     str or None
-        Absolute path to ``umb.sqlite``, or ``None`` if it cannot be
+        Absolute path to ``jarvis_core.db``, or ``None`` if it cannot be
         resolved.
     """
     try:
@@ -406,7 +406,7 @@ def get_db_path() -> Optional[str]:
             root = Path("C:/Jarvis")
         else:
             root = Path.cwd() / "Jarvis"
-        db_path = root / "db" / "umb.sqlite"
+        db_path = root / "data" / "jarvis_core.db"
         return str(db_path)
     except Exception:
         return None

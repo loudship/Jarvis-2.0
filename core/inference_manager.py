@@ -406,7 +406,7 @@ class InferenceManager:
     messages whenever the DXGI monitor signals a change.
     """
 
-    VRAM_THRESHOLD_MB: float = 11400.0  # 11.4 GB functional headroom【774587081800381†L16-L67】
+    VRAM_THRESHOLD_MB: float = 11488.0  # 11.488 GB functional headroom【774587081800381†L16-L67】
 
     def __init__(self, root: Optional[str] = None) -> None:
         self.root = root or ("C:\\Jarvis" if os.name == "nt" else os.path.join(os.getcwd(), "Jarvis"))

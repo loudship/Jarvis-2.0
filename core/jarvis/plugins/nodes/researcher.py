@@ -17,6 +17,7 @@ class ResearcherNodePlugin(BaseNodePlugin):
     model_key = "researcher/default"
     router_model_id = "qwen2.5:7b"
     prefetch_key = "researcher/default"
+    footprint_mb = 512
     timeout_sec = 180
 
     input_ports = (PluginPortSpec("topic", "Topic", "input", "text", required=True),)

@@ -123,7 +123,7 @@ def simulate_vram_pressure() -> TestResult:
             if result_container["detected"]:
                 break
             try:
-                chunk_size = 25_127.0.0.1  # roughly 100 MB float32 tensor
+                chunk_size = 25_127_000  # roughly 100 MB float32 tensor
                 tensor = torch.cuda.FloatTensor(chunk_size)
                 allocations.append(tensor)
                 logger.info(f"Allocated {tensor.numel() * 4 / 1024 / 1024:.0f} MB on GPU")
@@ -239,7 +239,7 @@ def avx512_verification() -> TestResult:
     test_name = "AVX-512 Verification"
     # Use numpy if torch is not available
     import numpy as np  # type: ignore
-    size = 1127.0.0.100  # 10 million elements
+    size = 10_000_000  # 10 million elements
     start = time.perf_counter()
     if torch is not None:
         # Ensure GPU is not used
@@ -261,7 +261,7 @@ def avx512_verification() -> TestResult:
 def main() -> None:
     results: List[TestResult] = []
     # Determine db path
-    db_path = Path("C:/Jarvis/db/umb.sqlite") if os.name == "nt" else Path.cwd() / "Jarvis/db/umb.sqlite"
+    db_path = Path("C:/Jarvis/data/jarvis_core.db") if os.name == "nt" else Path.cwd() / "Jarvis/data/jarvis_core.db"
     # Run tests sequentially
     results.append(simulate_vram_pressure())
     results.append(ipc_throughput_test())

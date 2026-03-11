@@ -162,35 +162,90 @@ class UMB_Daemon:
                 self._reader_conn.execute(query)
             self._ensure_system_events_schema(self._reader_conn)
             self._ensure_lore_schema(self._reader_conn)
+            self._ensure_lore_files_schema(self._reader_conn)
+            self._ensure_pipeline_executions_schema(self._reader_conn)
+            self._ensure_ui_heartbeats_schema(self._reader_conn)
             for query in self._index_queries():
                 self._reader_conn.execute(query)
 
-    def _ensure_system_events_schema(self, conn: sqlite3.Connection) -> None:
-        existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(system_events)")}
-        event_columns = {
-            "claimed_by": "TEXT",
-            "text_payload": "TEXT",
-        }
-        for column_name, column_def in event_columns.items():
+    def _ensure_columns(self, conn: sqlite3.Connection, table_name: str, columns: Dict[str, str]) -> None:
+        existing_columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})")}
+        for column_name, column_def in columns.items():
             if column_name not in existing_columns:
-                conn.execute(f"ALTER TABLE system_events ADD COLUMN {column_name} {column_def}")
+                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}")
+
+    def _ensure_system_events_schema(self, conn: sqlite3.Connection) -> None:
+        self._ensure_columns(
+            conn,
+            "system_events",
+            {
+                "claimed_by": "TEXT",
+                "text_payload": "TEXT",
+            },
+        )
 
     def _ensure_lore_schema(self, conn: sqlite3.Connection) -> None:
-        existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(genesis_lore)")}
-        lore_columns = {
-            "source_path": "TEXT",
-            "source_hash": "TEXT",
-            "source_mtime": "REAL",
-            "chunk_index": "INTEGER DEFAULT 0",
-            "token_count": "INTEGER DEFAULT 0",
-            "faiss_id": "INTEGER",
-            "content_sha256": "TEXT",
-            "created_at": "REAL",
-            "updated_at": "REAL",
-        }
-        for column_name, column_def in lore_columns.items():
-            if column_name not in existing_columns:
-                conn.execute(f"ALTER TABLE genesis_lore ADD COLUMN {column_name} {column_def}")
+        self._ensure_columns(
+            conn,
+            "genesis_lore",
+            {
+                "source_path": "TEXT",
+                "source_hash": "TEXT",
+                "source_mtime": "REAL",
+                "chunk_index": "INTEGER DEFAULT 0",
+                "token_count": "INTEGER DEFAULT 0",
+                "faiss_id": "INTEGER",
+                "content_sha256": "TEXT",
+                "created_at": "REAL",
+                "updated_at": "REAL",
+            },
+        )
+
+    def _ensure_lore_files_schema(self, conn: sqlite3.Connection) -> None:
+        self._ensure_columns(
+            conn,
+            "lore_files",
+            {
+                "source_hash": "TEXT",
+                "modified_at": "REAL",
+                "file_size": "INTEGER DEFAULT 0",
+                "created_at": "REAL",
+                "updated_at": "REAL",
+            },
+        )
+
+    def _ensure_pipeline_executions_schema(self, conn: sqlite3.Connection) -> None:
+        self._ensure_columns(
+            conn,
+            "pipeline_executions",
+            {
+                "graph_id": "TEXT",
+                "ui_session_id": "TEXT",
+                "heartbeat_key": "TEXT",
+                "status": "TEXT NOT NULL DEFAULT 'queued'",
+                "current_node_id": "TEXT",
+                "source": "TEXT",
+                "blueprint_json": "TEXT",
+                "error": "TEXT",
+                "created_at": "REAL",
+                "submitted_at": "REAL",
+                "started_at": "REAL",
+                "finished_at": "REAL",
+                "updated_at": "REAL",
+            },
+        )
+
+    def _ensure_ui_heartbeats_schema(self, conn: sqlite3.Connection) -> None:
+        self._ensure_columns(
+            conn,
+            "ui_heartbeats",
+            {
+                "ui_session_id": "TEXT",
+                "execution_id": "TEXT",
+                "payload": "TEXT",
+                "updated_at": "REAL",
+            },
+        )
 
     @staticmethod
     def _index_queries() -> list[str]:

@@ -324,6 +324,7 @@ class BaseNodePlugin(ABC):
     model_key = ""
     router_model_id = ""
     prefetch_key = ""
+    footprint_mb = 0
     timeout_sec = 120
     artifact_mode = "file_pointer"
     prefetch_paths: tuple[str, ...] = ()
@@ -412,6 +413,7 @@ class BaseNodePlugin(ABC):
             "device_preference": str(self.device_preference or "cpu"),
             "model_key": str(self.model_key or ""),
             "prefetch_key": str(self.prefetch_key or ""),
+            "footprint_mb": int(getattr(self, "footprint_mb", 0) or 0),
             "timeout_sec": int(self.timeout_sec),
             "artifact_mode": str(self.artifact_mode or "file_pointer"),
         }
@@ -419,11 +421,15 @@ class BaseNodePlugin(ABC):
     def router_manifest(self) -> dict[str, Any] | None:
         if not self.model_key or not self.router_model_id:
             return None
+        target = str(self.device_preference or "cpu").lower()
+        footprint_mb = int(getattr(self, "footprint_mb", 0) or 0)
+        if target == "gpu":
+            footprint_mb = max(512, footprint_mb)
         return {
             "id": str(self.router_model_id),
-            "footprint_mb": 0,
+            "footprint_mb": footprint_mb,
             "lane": "matrix",
-            "target": str(self.device_preference or "cpu").lower(),
+            "target": target,
             "label": str(self.title or self.template_id),
         }
 

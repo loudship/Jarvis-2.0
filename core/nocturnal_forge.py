@@ -23,7 +23,7 @@ Key responsibilities
   authoring experience and the Elysium RealTime loop【169134959907548†L248-L299】.
 * **CPU‑bound DPO pipeline** – Implements a placeholder Direct
   Preference Optimization routine that reads "friction points" from
-  the ``MemoryBusJournal`` table in ``db/umb.sqlite`` and applies
+  the ``MemoryBusJournal`` table in ``data/jarvis_core.db`` and applies
   style refinements to the Genesis agent.  It explicitly disables
   GPU usage by clearing ``CUDA_VISIBLE_DEVICES`` and leverages the
   processor's AVX‑512 instruction set for vectorized math when
@@ -251,8 +251,8 @@ async def monitor_and_forge(db_path: Path) -> None:
 def get_db_path() -> Path:
     """Return the absolute path to the UMB SQLite database."""
     if os.name == "nt":
-        return Path("C:/Jarvis/db/umb.sqlite")
-    return Path.cwd() / "Jarvis/db/umb.sqlite"
+        return Path("C:/Jarvis/data/jarvis_core.db")
+    return Path.cwd() / "Jarvis/data/jarvis_core.db"
 
 
 async def main() -> None:

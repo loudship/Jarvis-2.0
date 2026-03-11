@@ -14,8 +14,8 @@ logger = logging.getLogger("VRAM_Arbiter")
 class VRAMRisk(IntEnum):
     NORMAL = 0      # < 8GB: All lanes active.
     CONSTRAINED = 1 # 8-10GB: Pause Librarian/Forge synthesis.
-    CRITICAL = 2    # 10-11GB: Evict Diffusion/VLM lanes.
-    OOM_DANGER = 3  # >11.2GB: Emergency flush / Yield all to OS.
+    CRITICAL = 2    # 10-11.488GB: Evict Diffusion/VLM lanes.
+    OOM_DANGER = 3  # >=11.488GB: Emergency flush / Yield all to OS.
 
 
 class GUID(ctypes.Structure):
@@ -220,7 +220,7 @@ class VRAMArbiter:
             return VRAMRisk.NORMAL
         if usage_mb < 10000:
             return VRAMRisk.CONSTRAINED
-        if usage_mb < 11200:
+        if usage_mb < 11488:
             return VRAMRisk.CRITICAL
         return VRAMRisk.OOM_DANGER
 
@@ -237,7 +237,7 @@ class VRAMArbiter:
                 "thresholds_mb": {
                     "constrained": 8000,
                     "critical": 10000,
-                    "oom_danger": 11200,
+                    "oom_danger": 11488,
                 },
                 "timestamp": time.time(),
             },

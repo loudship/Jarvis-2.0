@@ -3,7 +3,7 @@ import time
 from pathlib import Path
 
 def seed_database():
-    db_path = Path("C:/Jarvis/db/umb.sqlite")
+    db_path = Path("C:/Jarvis/data/jarvis_core.db")
     print(f"Injecting raw lore into {db_path}...")
     
     lore_entries = [

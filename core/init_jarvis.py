@@ -4,22 +4,22 @@ Jarvis 2.0 Environment Manifestation Script
 
 This module bootstraps the local environment for the Jarvis 2.0 matrix.  It
 creates the prescribed folder hierarchy under ``C:\Jarvis``, initializes the
-universal memory bus database (``umb.sqlite``) in Write‑Ahead Logging (WAL)
+universal memory bus database (``jarvis_core.db``) in Write‑Ahead Logging (WAL)
 mode and provisions all required placeholder files.  The resulting layout
 conforms to the Monolith Protocol described in the V4 ruleset and respects
-hardware survivability constraints such as the 11.4 GB functional VRAM cap on
+hardware survivability constraints such as the 11.488 GB functional VRAM cap on
 the RTX 5070 and the AVX‑512 fallback paths on the Ryzen 9 9950X.
 
 Key features:
 
 * Deterministically constructs the directory scaffold: ``core/``, ``models/llm/``,
-  ``db/``, ``logs/``, ``sandbox/`` and ``workspace/genesis/``.
-* Initializes ``db/umb.sqlite`` with a simple journal table suitable for
+  ``data/``, ``logs/``, ``sandbox/`` and ``workspace/genesis/``.
+* Initializes ``data/jarvis_core.db`` with a simple journal table suitable for
   persisting state deltas.  The database is configured in WAL mode and
   operations use an exponential backoff retry mechanism to handle busy
   contention, as mandated by the Phase 2 audit.
 * Writes a ``.cursorrules`` file in the root of the Jarvis tree.  This file
-  explicitly forbids cloud libraries, enforces the 11.4 GB VRAM ceiling and
+  explicitly forbids cloud libraries, enforces the 11.488 GB VRAM ceiling and
   codifies AVX‑512 routing directives for any future code generation.
 * Creates the ``Synthetic_Sunrise.md`` and ``lore_nodes.json`` placeholders
   within ``workspace/genesis/`` to seed the authoring environment.
@@ -51,6 +51,7 @@ def create_directory_structure(root: Path) -> None:
     dirs = [
         root / "core",
         root / "models" / "llm",
+        root / "data",
         root / "db",
         root / "logs",
         root / "sandbox",
@@ -117,7 +118,7 @@ def initialize_database(db_path: Path) -> None:
     Parameters
     ----------
     db_path:
-        Location of the ``umb.sqlite`` file within the ``db`` directory.
+        Location of the ``jarvis_core.db`` file within the ``data`` directory.
     """
     # Connect to the database; ``detect_types`` ensures TIMESTAMP parsing
     conn = sqlite3.connect(db_path)
@@ -211,7 +212,7 @@ def write_rules_file(root: Path) -> None:
         "# 1. Cloud usage is prohibited.  All code must execute entirely on the\n"
         "#    local host.  Do not import or call any network‑backed libraries\n"
         "#    (e.g. requests, boto3, azure) or attempt to reach external APIs.\n"
-        "# 2. The functional VRAM ceiling on the RTX 5070 is 11.4 GB.  Any\n"
+        "# 2. The functional VRAM ceiling on the RTX 5070 is 11.488 GB.  Any\n"
         "#    module that allocates GPU memory must respect this limit and fall\n"
         "#    back to CPU execution if VRAM headroom drops below the configured\n"
         "#    margin.\n"
@@ -266,7 +267,7 @@ def main() -> None:
         root = Path.cwd() / "Jarvis"
     create_directory_structure(root)
     # Initialize the database
-    db_path = root / "db" / "umb.sqlite"
+    db_path = root / "data" / "jarvis_core.db"
     initialize_database(db_path)
     # Write the rules file
     write_rules_file(root)
