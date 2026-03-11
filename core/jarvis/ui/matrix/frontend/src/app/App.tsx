@@ -1,7 +1,15 @@
 import { useMemo, useState } from 'react'
 
 import { useUmbStream } from '../hooks/useUmbStream'
-import { selectActiveExecution, selectActiveNodeRuns, useMatrixStore } from '../store/matrixStore'
+import {
+  selectActiveProjection,
+  selectExecutionNodeRuntimes,
+  selectExecutionResults,
+  useCanvasStore,
+  useExecutionStore,
+  useOverlayStore,
+  useTransportStore,
+} from '../store/matrixStore'
 import type { JsonObject, JsonValue } from '../types/bridge'
 import { WorkspaceCanvas } from '../features/workspace/WorkspaceCanvas'
 
@@ -74,18 +82,16 @@ export function App() {
   const [showTelemetry, setShowTelemetry] = useState(false)
   const [showSignals, setShowSignals] = useState(false)
 
-  const connectionState = useMatrixStore((state) => state.connectionState)
-  const activeExecution = useMatrixStore(selectActiveExecution)
-  const activeNodeRuns = useMatrixStore(selectActiveNodeRuns)
-  const hardware = useMatrixStore((state) => state.hardware)
-  const emotionalState = useMatrixStore((state) => state.emotionalState)
-  const systemEvents = useMatrixStore((state) => state.systemEvents.slice(-10).reverse())
-  const activeResults = useMatrixStore((state) =>
-    activeExecution ? (state.pipelineResults[activeExecution.execution_id] ?? []).slice(-6).reverse() : [],
-  )
+  const connectionState = useTransportStore((state) => state.connectionState)
+  const activeProjection = useCanvasStore(selectActiveProjection)
+  const activeNodeRuns = useExecutionStore(selectExecutionNodeRuntimes(activeProjection?.executionId ?? ''))
+  const activeResults = useExecutionStore(selectExecutionResults(activeProjection?.executionId ?? ''))
+  const hardware = useOverlayStore((state) => state.hardware)
+  const emotionalState = useOverlayStore((state) => state.emotionalState)
+  const systemEvents = useOverlayStore((state) => state.systemEvents.slice(-10).reverse())
 
   const completedCount = useMemo(
-    () => activeNodeRuns.filter((nodeRun) => nodeRun.status === 'completed').length,
+    () => activeNodeRuns.filter((nodeRun) => String(nodeRun.status).toLowerCase() === 'completed').length,
     [activeNodeRuns],
   )
   const telemetryOpen = showTelemetry || showSignals
@@ -136,8 +142,13 @@ export function App() {
                     <div>
                       <div className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-400/76">Execution Narrative</div>
                       <div className="mt-2 text-lg font-semibold text-cyan-50">
-                        {activeExecution ? activeExecution.execution_id : 'No active execution selected'}
+                        {activeProjection ? activeProjection.title : 'No active execution selected'}
                       </div>
+                      {activeProjection && (
+                        <div className="mt-2 font-mono text-[0.68rem] uppercase tracking-[0.24em] text-cyan-400/72">
+                          {activeProjection.executionId}
+                        </div>
+                      )}
                     </div>
                     <div className="rounded-2xl border border-cyan-400/14 bg-black/30 px-4 py-3 text-right">
                       <div className="font-mono text-[0.68rem] uppercase tracking-[0.28em] text-cyan-400/72">Progress</div>
@@ -149,7 +160,7 @@ export function App() {
 
                   <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                     {activeResults.length ? (
-                      activeResults.map((result) => (
+                      activeResults.slice(-6).reverse().map((result) => (
                         <article key={`${result.execution_id}:${result.id}`} className="rounded-2xl border border-cyan-400/12 bg-black/26 p-4">
                           <div className="font-mono text-[0.65rem] uppercase tracking-[0.28em] text-cyan-400/72">
                             {result.node_id} | {result.payload_type}
@@ -169,7 +180,7 @@ export function App() {
                   <div className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-400/76">Swarm Pulse</div>
                   <div className="mt-3 space-y-3">
                     {activeNodeRuns.slice(0, 4).map((nodeRun) => (
-                      <div key={nodeRun.node_id} className="rounded-2xl border border-cyan-400/10 bg-black/20 px-4 py-3">
+                      <div key={`${nodeRun.execution_id}:${nodeRun.node_id}`} className="rounded-2xl border border-cyan-400/10 bg-black/20 px-4 py-3">
                         <div className="flex items-center justify-between gap-3">
                           <div className="text-sm font-semibold text-cyan-50">{nodeRun.node_id}</div>
                           <div className="font-mono text-[0.65rem] uppercase tracking-[0.28em] text-cyan-400/72">{nodeRun.status}</div>

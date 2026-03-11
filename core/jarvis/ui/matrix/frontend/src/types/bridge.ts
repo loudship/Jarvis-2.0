@@ -46,6 +46,7 @@ export interface PipelineBlueprint {
   topological_order?: string[]
   nodes?: PipelineBlueprintNode[]
   edges?: PipelineBlueprintEdge[]
+  ui_context?: JsonObject
 }
 
 export interface PipelineExecution {
@@ -123,4 +124,94 @@ export interface BridgeBootstrapPayload {
 export interface BridgeMessage<T = unknown> {
   type: string
   payload: T
+}
+
+export type LaneKey =
+  | 'creative_development'
+  | 'writing_lore'
+  | 'visual_idle'
+  | 'hardware_reflex'
+  | 'system_manual'
+
+export type ExecutionFamily = 'pipeline' | 'anticipatory_rule' | 'boot_sequence'
+
+export type TriggerKind = 'foreground' | 'idle' | 'watchdog' | 'boot' | 'manual'
+
+export type CanvasNodeRole = 'trigger' | 'task' | 'boot_step'
+
+export interface ExecutionProjectionNode {
+  id: string
+  title: string
+  templateId: string
+  ports: PipelinePort[]
+  role: CanvasNodeRole
+  ordinal: number
+}
+
+export interface ExecutionProjectionEdge {
+  id: string
+  source: string
+  target: string
+  sourceHandle?: string
+  targetHandle?: string
+}
+
+export interface ExecutionProjection {
+  projectionId: string
+  executionId: string
+  aggregateId: string
+  title: string
+  family: ExecutionFamily
+  triggerKind: TriggerKind
+  laneKey: LaneKey
+  topologyRevision: number
+  entryNodeIds: string[]
+  nodeIds: string[]
+  edgeIds: string[]
+  nodes: ExecutionProjectionNode[]
+  edges: ExecutionProjectionEdge[]
+  isSingleNode: boolean
+  status: string
+  source: string
+  currentNodeId: string
+  updatedAt: number
+}
+
+export interface LayoutJobNode {
+  id: string
+  role: CanvasNodeRole
+  width: number
+  height: number
+}
+
+export interface LayoutJobEdge {
+  id: string
+  source: string
+  target: string
+}
+
+export interface LayoutJob {
+  projectionId: string
+  executionId: string
+  topologyRevision: number
+  family: ExecutionFamily
+  laneKey: LaneKey
+  updatedAt: number
+  nodes: LayoutJobNode[]
+  edges: LayoutJobEdge[]
+  previousLayout?: Record<string, { x: number; y: number }>
+}
+
+export interface LayoutResult {
+  projectionId: string
+  executionId: string
+  topologyRevision: number
+  laneKey: LaneKey
+  positions: Record<string, { x: number; y: number }>
+  bounds: {
+    x: number
+    y: number
+    width: number
+    height: number
+  }
 }
