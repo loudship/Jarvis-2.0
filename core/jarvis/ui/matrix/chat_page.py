@@ -12,14 +12,88 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.jarvis.ui.matrix.chat_controller import OmniAgentChatController
+
+
+class _ControllerBoundTranscript(QPlainTextEdit):
+    def __init__(self, placeholder: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._controller: OmniAgentChatController | None = None
+        self._active_stream_key: str | None = None
+        self.setReadOnly(True)
+        self.setPlaceholderText(placeholder)
+
+    def bind_controller(self, controller: OmniAgentChatController | None) -> None:
+        if self._controller is controller:
+            return
+        if self._controller is not None:
+            try:
+                self._controller.snapshot_ready.disconnect(self.apply_snapshot)
+                self._controller.operations_ready.disconnect(self.append_operations)
+            except TypeError:
+                pass
+        self._controller = controller
+        if controller is not None:
+            controller.snapshot_ready.connect(self.apply_snapshot)
+            controller.operations_ready.connect(self.append_operations)
+            self.apply_snapshot(controller.snapshot())
+        else:
+            self.setPlainText("")
+            self._active_stream_key = None
+
+    @pyqtSlot(list)
+    def apply_snapshot(self, operations: list[dict]) -> None:
+        self.setPlainText("")
+        self._active_stream_key = None
+        self._apply_operations(operations)
+
+    @pyqtSlot(list)
+    def append_operations(self, operations: list[dict]) -> None:
+        self._apply_operations(operations)
+
+    def _apply_operations(self, operations: list[dict]) -> None:
+        for operation in operations:
+            kind = str(operation.get("type") or "line")
+            if kind == "line":
+                self._close_stream_if_needed()
+                self.appendPlainText(str(operation.get("text") or ""))
+                continue
+            if kind == "stream_start":
+                self._move_to_end()
+                if self._active_stream_key is not None:
+                    self.insertPlainText("\n")
+                stream_key = str(operation.get("stream_key") or "")
+                self.insertPlainText(f"[stream] {stream_key} | ")
+                self._active_stream_key = stream_key
+                continue
+            if kind == "stream_text":
+                self._move_to_end()
+                self.insertPlainText(str(operation.get("text") or ""))
+                self.ensureCursorVisible()
+                continue
+            if kind == "stream_end":
+                self._close_stream_if_needed()
+        self.ensureCursorVisible()
+
+    def _close_stream_if_needed(self) -> None:
+        if self._active_stream_key is None:
+            return
+        self._move_to_end()
+        self.insertPlainText("\n")
+        self._active_stream_key = None
+
+    def _move_to_end(self) -> None:
+        self.moveCursor(QTextCursor.MoveOperation.End)
+        self.ensureCursorVisible()
+
 
 class OmniAgentChatPage(QWidget):
     open_canvas_requested = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, controller: OmniAgentChatController | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("Card")
-        self._active_stream_key: str | None = None
+        self._controller = controller
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 20, 20, 20)
@@ -38,13 +112,8 @@ class OmniAgentChatPage(QWidget):
         subheading.setStyleSheet("color: #9E9E9E;")
         root.addWidget(subheading)
 
-        self.transcript = QPlainTextEdit(self)
-        self.transcript.setReadOnly(True)
-        self.transcript.setPlaceholderText("Local chat notes will appear here.")
-        self.transcript.setPlainText(
-            "[system] Matrix Dashboard online.\n"
-            "[system] UI process locked to visualization and blueprint generation only.\n"
-        )
+        self.transcript = _ControllerBoundTranscript("Local chat notes will appear here.", self)
+        self.transcript.bind_controller(controller)
         root.addWidget(self.transcript, 1)
 
         controls = QHBoxLayout()
@@ -71,61 +140,69 @@ class OmniAgentChatPage(QWidget):
         footer.setStyleSheet("color: #9E9E9E; font-size: 11px;")
         root.addWidget(footer)
 
+    def bind_controller(self, controller: OmniAgentChatController | None) -> None:
+        self._controller = controller
+        self.transcript.bind_controller(controller)
+
     def _submit_note(self) -> None:
         text = self.input.text().strip()
         if not text:
             return
-        self.transcript.appendPlainText(f"[local] {text}")
+        if self._controller is not None:
+            self._controller.add_local_note(text)
+        else:
+            self.transcript.appendPlainText(f"[local] {text}")
         self.input.clear()
 
-    def _move_to_end(self) -> None:
-        self.transcript.moveCursor(QTextCursor.MoveOperation.End)
-        self.transcript.ensureCursorVisible()
 
-    @pyqtSlot(dict)
-    def append_execution_status(self, payload: dict) -> None:
-        status = str(payload.get("status") or "unknown").upper()
-        execution_id = str(payload.get("execution_id") or "")[:8]
-        current_node = str(payload.get("current_node_id") or "")
-        error = str(payload.get("error") or "")
-        if error:
-            self.transcript.appendPlainText(f"[pipeline] {status} {execution_id} | {current_node} | {error}")
-        else:
-            self.transcript.appendPlainText(f"[pipeline] {status} {execution_id} | {current_node or 'waiting'}")
+class OmniAgentChatDockPanel(QWidget):
+    def __init__(self, controller: OmniAgentChatController | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("Card")
+        self._controller = controller
 
-    @pyqtSlot(dict)
-    def append_node_status(self, payload: dict) -> None:
-        node_id = str(payload.get("node_id") or "")
-        status = str(payload.get("status") or "unknown").upper()
-        summary = str(payload.get("summary") or "")
-        self.transcript.appendPlainText(f"[node] {status} {node_id} | {summary}")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
 
-    @pyqtSlot(dict)
-    def append_node_result(self, payload: dict) -> None:
-        node_id = str(payload.get("node_id") or "")
-        port_id = str(payload.get("output_port_id") or "output")
-        summary = str(payload.get("summary") or "result ready")
-        file_path = str(payload.get("file_path") or "")
-        metadata = payload.get("metadata") or {}
-        event = str(metadata.get("event") or "")
-        stream_key = f"{node_id}.{port_id}"
+        heading = QLabel("Omni-Agent Chat", self)
+        heading.setStyleSheet("font-size: 16px; font-weight: 700;")
+        root.addWidget(heading)
 
-        if event == "stream_chunk":
-            self._move_to_end()
-            if self._active_stream_key != stream_key:
-                if self._active_stream_key is not None:
-                    self.transcript.insertPlainText("\n")
-                self.transcript.insertPlainText(f"[stream] {stream_key} | ")
-                self._active_stream_key = stream_key
-            self.transcript.insertPlainText(summary)
-            self.transcript.ensureCursorVisible()
+        hint = QLabel("Type a prompt and Log to queue a user_input -> Omni-Agent run without leaving the dock.", self)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #9E9E9E; font-size: 11px;")
+        root.addWidget(hint)
+
+        self.transcript = _ControllerBoundTranscript("Streaming transcript will appear here.", self)
+        self.transcript.bind_controller(controller)
+        root.addWidget(self.transcript, 1)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        self.input = QLineEdit(self)
+        self.input.setPlaceholderText("Queue a quick Omni-Agent prompt...")
+        self.input.returnPressed.connect(self._submit_note)
+        controls.addWidget(self.input, 1)
+
+        self.submit_button = QPushButton("Log", self)
+        self.submit_button.clicked.connect(self._submit_note)
+        controls.addWidget(self.submit_button)
+        root.addLayout(controls)
+
+    def bind_controller(self, controller: OmniAgentChatController | None) -> None:
+        self._controller = controller
+        self.transcript.bind_controller(controller)
+
+    def _submit_note(self) -> None:
+        text = self.input.text().strip()
+        if not text:
             return
+        if self._controller is not None:
+            self._controller.queue_user_prompt(text)
+        else:
+            self.transcript.appendPlainText(f"[local] {text}")
+        self.input.clear()
 
-        if self._active_stream_key is not None:
-            self._move_to_end()
-            self.transcript.insertPlainText("\n")
-            self._active_stream_key = None
-        self.transcript.appendPlainText(f"[result] {stream_key} | {summary} | {file_path}")
 
-
-__all__ = ["OmniAgentChatPage"]
+__all__ = ["OmniAgentChatDockPanel", "OmniAgentChatPage"]

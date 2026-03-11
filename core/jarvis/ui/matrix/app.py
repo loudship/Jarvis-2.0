@@ -4,8 +4,11 @@ import sys
 
 from PyQt6.QtWidgets import QApplication
 
-from core.jarvis.ui.matrix.main_window import MatrixWindow
-from core.jarvis.ui.matrix.theme import COSY_SPACE_STYLESHEET
+from core.jarvis.ui.main_window import JarvisMainWindow
+from core.jarvis.ui.theme import apply_cosy_space_theme
+
+
+MatrixWindow = JarvisMainWindow
 
 
 def main() -> int:
@@ -14,9 +17,9 @@ def main() -> int:
     if app is None:
         app = QApplication(sys.argv)
     app.setApplicationName("Jarvis Matrix Dashboard")
-    app.setStyleSheet(COSY_SPACE_STYLESHEET)
+    apply_cosy_space_theme(app)
 
-    window = MatrixWindow()
+    window = JarvisMainWindow()
     window.show()
 
     if owns_app:

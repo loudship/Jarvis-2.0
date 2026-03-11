@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import QDockWidget, QHBoxLayout, QLabel, QPushButton, QWidg
 
 from core.jarvis.ui.matrix.roster_panel import AgentRosterPanel
 from core.jarvis.ui.matrix.telemetry_panel import TelemetryPanel
-from core.jarvis.ui.matrix.theme import BORDER, CARD_BG, MUTED_TEXT, SURFACE_BG, TEXT
+from core.jarvis.ui.theme import BORDER, CARD_BG, SURFACE_BG, TEXT
 
 
 class MatrixDockTitleBar(QWidget):
@@ -40,8 +40,12 @@ class MatrixDockTitleBar(QWidget):
     def set_collapsed(self, collapsed: bool) -> None:
         if self._side == Qt.DockWidgetArea.LeftDockWidgetArea:
             glyph = ">" if collapsed else "<"
-        else:
+        elif self._side == Qt.DockWidgetArea.RightDockWidgetArea:
             glyph = "<" if collapsed else ">"
+        elif self._side == Qt.DockWidgetArea.BottomDockWidgetArea:
+            glyph = "^" if collapsed else "v"
+        else:
+            glyph = "v" if collapsed else "^"
         self.toggle_button.setText(glyph)
         self.title_label.setVisible(not collapsed)
         self.toggle_button.setToolTip(f"Toggle {self._title}")
@@ -92,14 +96,23 @@ class CollapsibleDock(QDockWidget):
         if self._panel is not None:
             self._panel.setVisible(not self._collapsed)
 
-        width = self.collapsed_width if self._collapsed else self.expanded_width
-        self.setMinimumWidth(width)
-        self.setMaximumWidth(width)
-        self.resize(width, self.height())
+        extent = self.collapsed_width if self._collapsed else self.expanded_width
+        if self._dock_area in {Qt.DockWidgetArea.TopDockWidgetArea, Qt.DockWidgetArea.BottomDockWidgetArea}:
+            self.setMinimumHeight(extent)
+            self.setMaximumHeight(extent)
+            self.resize(self.width(), extent)
+        else:
+            self.setMinimumWidth(extent)
+            self.setMaximumWidth(extent)
+            self.resize(extent, self.height())
 
     def resizeEvent(self, event) -> None:
-        if not self._collapsed and self.width() > self.collapsed_width:
-            self.expanded_width = self.width()
+        if not self._collapsed:
+            if self._dock_area in {Qt.DockWidgetArea.TopDockWidgetArea, Qt.DockWidgetArea.BottomDockWidgetArea}:
+                if self.height() > self.collapsed_width:
+                    self.expanded_width = self.height()
+            elif self.width() > self.collapsed_width:
+                self.expanded_width = self.width()
         super().resizeEvent(event)
 
 
