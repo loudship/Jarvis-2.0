@@ -1,9 +1,25 @@
-.venv/
-__pycache__/
+# --- Jarvis 2.0 Sovereign Ignore ---
+
+# 1. THE BIG MODELS (Never upload these)
 models/
+*.gguf
+*.bin
+*.onnx
+
+# 2. LOCAL DATA & CACHE
 data/pipeline_cache/
-data/*.db*
-logs/
-bin/
-sandbox/
-*.exe
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# 3. ENVIRONMENT & TOOLING
+.venv/
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+
+# 4. OS JUNK
+.DS_Store
+Thumbs.db
