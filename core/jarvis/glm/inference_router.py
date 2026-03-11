@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from core.jarvis.glm.vram_arbiter import glm as default_glm
 from core.jarvis.glm.wddm_watchdog import WDDMWatchdog
+from core.jarvis.umb.umb_daemon import umb
 
 try:
     from llama_cpp import Llama  # type: ignore
@@ -23,6 +24,7 @@ DEFAULT_N_GPU_LAYERS = 44
 DEFAULT_N_THREADS = 32
 DEFAULT_FLASH_ATTN = True
 DEFAULT_SHARED_VRAM_PRESSURE_MB = 500
+FUNCTIONAL_VRAM_THRESHOLD_MB = 11400
 
 
 @dataclass
@@ -115,6 +117,7 @@ class InferenceRouter:
         self.default_n_threads = DEFAULT_N_THREADS
         self.default_flash_attn = DEFAULT_FLASH_ATTN
         self.shared_pressure_threshold_mb = DEFAULT_SHARED_VRAM_PRESSURE_MB
+        self.functional_vram_threshold_mb = FUNCTIONAL_VRAM_THRESHOLD_MB
 
         self._lock = threading.RLock()
         self._residencies: Dict[str, ModelResidency] = {}
@@ -124,7 +127,12 @@ class InferenceRouter:
         self._pressure_events = 0
         self.model: Any | None = None
 
-    def _resolve_manifest(self, model_key_or_id: str, lane: Optional[str]) -> Tuple[str, Dict[str, object]]:
+    def _resolve_manifest(
+        self,
+        model_key_or_id: str,
+        lane: Optional[str],
+        runtime_overrides: Mapping[str, object] | None = None,
+    ) -> Tuple[str, Dict[str, object]]:
         if model_key_or_id in self.registry:
             model_key = model_key_or_id
             manifest = dict(self.registry[model_key])
@@ -138,6 +146,14 @@ class InferenceRouter:
 
         if lane:
             manifest["lane"] = lane
+
+        for key, value in dict(runtime_overrides or {}).items():
+            if value in (None, ""):
+                continue
+            if key == "n_ctx":
+                manifest["context_window"] = int(value)
+                continue
+            manifest[str(key)] = value
 
         model_id = str(manifest.get("id") or model_key)
         target = str(manifest.get("target") or ("gpu" if int(manifest.get("footprint_mb", 0) or 0) > 0 else "cpu"))
@@ -206,6 +222,31 @@ class InferenceRouter:
             return
         self.loaded_models[model_key] = self._public_meta_from_residency(residency)
 
+    def _manifest_matches_loaded(self, existing_meta: Mapping[str, object], manifest: Mapping[str, object]) -> bool:
+        if str(existing_meta.get("backend") or "") != str(manifest.get("backend") or ""):
+            return False
+        if str(existing_meta.get("target") or "") != str(manifest.get("target") or ""):
+            return False
+        if str(existing_meta.get("model_path") or "") != str(manifest.get("model_path") or ""):
+            return False
+        if int(existing_meta.get("context_window", DEFAULT_CONTEXT_WINDOW) or DEFAULT_CONTEXT_WINDOW) != int(
+            manifest.get("context_window", manifest.get("n_ctx", DEFAULT_CONTEXT_WINDOW)) or DEFAULT_CONTEXT_WINDOW
+        ):
+            return False
+        if int(existing_meta.get("n_gpu_layers", self.default_n_gpu_layers) or self.default_n_gpu_layers) != int(
+            manifest.get("n_gpu_layers", self.default_n_gpu_layers) or self.default_n_gpu_layers
+        ):
+            return False
+        if int(existing_meta.get("n_threads", self.default_n_threads) or self.default_n_threads) != int(
+            manifest.get("n_threads", self.default_n_threads) or self.default_n_threads
+        ):
+            return False
+        if bool(existing_meta.get("flash_attn", self.default_flash_attn)) != bool(
+            manifest.get("flash_attn", self.default_flash_attn)
+        ):
+            return False
+        return True
+
     def _current_active_llama_locked(self) -> ModelResidency | None:
         if self._active_llama_key and self._active_llama_key in self._residencies:
             active = self._residencies[self._active_llama_key]
@@ -219,6 +260,46 @@ class InferenceRouter:
         self._active_llama_key = active.model_key
         self.model = active.llama_instance
         return active
+
+    def _projected_gpu_usage_mb(self, requested_mb: int) -> int:
+        requested = max(0, int(requested_mb or 0))
+        usage_fn = getattr(self.lease_manager, "_get_wddm_current_usage", None)
+        if callable(usage_fn):
+            try:
+                current_usage = int(usage_fn())
+            except Exception:
+                current_usage = None
+        else:
+            current_usage = None
+
+        if current_usage is None:
+            current_allocated = int(getattr(self.lease_manager, "current_allocated_mb", 0) or 0)
+            envelope = getattr(self.lease_manager, "envelope", None)
+            overhead = int(getattr(envelope, "WDDM_OVERHEAD_MB", 0) or 0)
+            current_usage = current_allocated + overhead
+
+        return int(current_usage) + requested
+
+    def _within_functional_vram_threshold(self, model_key: str, requested_mb: int) -> bool:
+        projected_usage = self._projected_gpu_usage_mb(requested_mb)
+        if projected_usage <= int(self.functional_vram_threshold_mb):
+            return True
+        logger.warning(
+            "Router: Functional VRAM threshold would be exceeded for %s (%sMB > %sMB).",
+            model_key,
+            projected_usage,
+            self.functional_vram_threshold_mb,
+        )
+        umb.log_event(
+            "INFERENCE_ROUTER_LOAD_DENIED",
+            {
+                "module_id": model_key,
+                "requested_mb": int(requested_mb or 0),
+                "projected_usage_mb": int(projected_usage),
+                "functional_threshold_mb": int(self.functional_vram_threshold_mb),
+            },
+        )
+        return False
 
     def verify_lease(self, model_key: str, required_mb: int) -> bool:
         if int(required_mb or 0) <= 0:
@@ -369,6 +450,116 @@ class InferenceRouter:
             self._sync_public_meta_locked(model_key)
             return True
 
+    @staticmethod
+    def _tokenize_text(model: Any, text: str) -> list[int]:
+        content = str(text or "")
+        if not content:
+            return []
+        tokenize = getattr(model, "tokenize", None)
+        if not callable(tokenize):
+            return []
+        payload = content.encode("utf-8")
+        try:
+            tokens = tokenize(payload, add_bos=False)
+        except TypeError:
+            try:
+                tokens = tokenize(payload)
+            except Exception:
+                return []
+        except Exception:
+            return []
+        return [int(token) for token in list(tokens or [])]
+
+    @staticmethod
+    def _extract_stream_text(chunk: Any) -> str:
+        if chunk is None:
+            return ""
+        if isinstance(chunk, str):
+            return chunk
+        if isinstance(chunk, bytes):
+            return chunk.decode("utf-8", errors="ignore")
+        if isinstance(chunk, Mapping):
+            if "choices" in chunk:
+                choices = chunk.get("choices") or []
+                if choices:
+                    first = choices[0] or {}
+                    if isinstance(first, Mapping):
+                        return str(first.get("text") or first.get("delta", {}).get("content") or "")
+            return str(chunk.get("text") or chunk.get("response") or "")
+        return str(chunk)
+
+    def stream_generate(
+        self,
+        model_id: str,
+        prompt: str,
+        *,
+        system_prompt: str = "",
+        temperature: float,
+        top_k: int,
+        context_window: int,
+        max_tokens: int = 768,
+        lane: Optional[str] = None,
+    ):
+        runtime_overrides = {"context_window": int(context_window)}
+        if not self.load_model(model_id, lane=lane, runtime_overrides=runtime_overrides):
+            raise RuntimeError(f"Inference router could not load model '{model_id}'.")
+
+        with self._lock:
+            residency = self._residencies.get(str(model_id))
+            if residency is None or residency.llama_instance is None:
+                raise RuntimeError(f"Inference router has no active llama residency for '{model_id}'.")
+            model = residency.llama_instance
+            residency.last_used_at = time.time()
+            self._active_llama_key = residency.model_key
+            self.model = model
+
+        system_text = str(system_prompt or "").strip()
+        user_text = str(prompt or "").strip()
+        system_block = ""
+        if system_text:
+            system_block = f"<|im_start|>system\n{system_text}\n<|im_end|>\n"
+        full_prompt = f"{system_block}<|im_start|>user\n{user_text}\n<|im_end|>\n<|im_start|>assistant\n"
+        iterator = None
+        create_completion = getattr(model, "create_completion", None)
+        generation_kwargs = {
+            "max_tokens": int(max_tokens),
+            "temperature": float(temperature),
+            "top_k": int(top_k),
+            "stream": True,
+            "echo": False,
+        }
+        if callable(create_completion):
+            iterator = create_completion(full_prompt, **generation_kwargs)
+        elif callable(model):
+            iterator = model(full_prompt, **generation_kwargs)
+        else:
+            raise RuntimeError("Active llama model does not expose a streaming completion API.")
+
+        emitted_chunks: list[str] = []
+        for chunk in iterator:
+            text = self._extract_stream_text(chunk)
+            if not text:
+                continue
+            emitted_chunks.append(text)
+            yield text
+
+        response_text = "".join(emitted_chunks)
+        prompt_tokens = self._tokenize_text(model, full_prompt)
+        response_tokens = self._tokenize_text(model, response_text)
+        if prompt_tokens or response_tokens:
+            self.update_context_state(
+                str(model_id),
+                list(prompt_tokens) + list(response_tokens),
+                system_prompt_tokens=len(self._tokenize_text(model, system_block)),
+                n_tokens=len(prompt_tokens) + len(response_tokens),
+            )
+        else:
+            with self._lock:
+                active = self._residencies.get(str(model_id))
+                if active is not None:
+                    active.last_used_at = time.time()
+                    self._sync_public_meta_locked(str(model_id))
+
     def handle_shared_vram_pressure(self, shared_usage_mb: float, local_usage_mb: float) -> bool:
         if float(shared_usage_mb or 0.0) <= float(self.shared_pressure_threshold_mb):
             return False
@@ -453,8 +644,8 @@ class InferenceRouter:
             self.model = model
             return True
 
-    def load_model(self, model_id: str, lane: Optional[str] = None) -> bool:
-        model_key, manifest = self._resolve_manifest(model_id, lane)
+    def load_model(self, model_id: str, lane: Optional[str] = None, runtime_overrides: Mapping[str, object] | None = None) -> bool:
+        model_key, manifest = self._resolve_manifest(model_id, lane, runtime_overrides)
         lane_value = str(manifest.get("lane", "batch")).lower()
         target = str(manifest.get("target", "cpu")).lower()
         backend = str(manifest.get("backend", "cpu_placeholder")).lower()
@@ -464,9 +655,10 @@ class InferenceRouter:
         if lane_value == "realtime":
             self._evict_non_realtime()
 
+        reload_existing = False
         with self._lock:
             existing_meta = self.loaded_models.get(model_key)
-            if existing_meta is not None and str(existing_meta.get("backend", backend)) == backend:
+            if existing_meta is not None and self._manifest_matches_loaded(existing_meta, manifest):
                 self.active_models[model_key] = str(existing_meta.get("target", target))
                 residency = self._residencies.get(model_key)
                 if residency is not None:
@@ -476,6 +668,11 @@ class InferenceRouter:
                         self._active_llama_key = model_key
                         self.model = residency.llama_instance
                 return True
+            if existing_meta is not None:
+                reload_existing = True
+
+        if reload_existing:
+            self.unload_model(model_key)
 
         if backend == "cpu_placeholder" or (target == "cpu" and footprint_mb <= 0 and not str(manifest.get("model_path") or "").strip()):
             with self._lock:
@@ -492,6 +689,9 @@ class InferenceRouter:
                 self.active_models[model_key] = "cpu"
             logger.info("Router: %s marked active on CPU lane.", physical_model_id)
             return True
+
+        if target == 'gpu' and footprint_mb > 0 and not self._within_functional_vram_threshold(model_key, footprint_mb):
+            return False
 
         if not self._request_lease(model_key=model_key, requested_mb=footprint_mb, priority=lane_value):
             logger.error("Router: Lease denied for %s.", model_key)
@@ -574,7 +774,7 @@ class InferenceRouter:
             residency = self._residencies.pop(model_key, None)
 
         if not model_meta and residency is None and model_key in self.registry:
-            _, manifest = self._resolve_manifest(model_key, None)
+            _, manifest = self._resolve_manifest(model_key, None, None)
             model_meta = {
                 "model_id": str(manifest.get("id") or model_key),
                 "footprint_mb": int(manifest.get("footprint_mb", 0) or 0),
@@ -622,3 +822,10 @@ router = InferenceRouter()
 
 
 __all__ = ["InferenceRouter", "LocalInferenceRouter", "ModelResidency", "router"]
+
+
+
+
+
+
+

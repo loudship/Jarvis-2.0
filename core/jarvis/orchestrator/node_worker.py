@@ -33,7 +33,8 @@ def run_node_process(
             cache=cache,
             resolved_inputs=resolved_inputs,
         )
-        model_loaded = _maybe_load_model(str(plugin.model_key or ""))
+        if plugin.should_preload_model(context):
+            model_loaded = _maybe_load_model(str(plugin.model_key or ""))
         try:
             result = _coerce_execution_result(plugin.execute(context))
         finally:
@@ -118,3 +119,4 @@ def _cleanup_model(model_key: str) -> None:
 
 
 __all__ = ["run_node_process"]
+

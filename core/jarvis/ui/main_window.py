@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from PyQt6.QtCore import QMetaObject, QThread, Qt, pyqtSlot
 from PyQt6.QtGui import QCloseEvent
-from PyQt6.QtWidgets import QApplication, QLabel, QMainWindow, QStackedWidget, QStatusBar
+from PyQt6.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton, QStackedWidget, QStatusBar
 
 from core.jarvis.ui.matrix.canvas import NodeCanvasPage
 from core.jarvis.ui.matrix.chat_controller import OmniAgentChatController
@@ -15,7 +15,7 @@ from core.jarvis.ui.matrix.drawers import CollapsibleDock, RosterDock, Telemetry
 from core.jarvis.ui.matrix.telemetry_worker import TelemetryWorker
 from core.jarvis.ui.matrix.ui_heartbeat_worker import UIHeartbeatWorker
 from core.jarvis.ui.theme import MUTED_TEXT, apply_cosy_space_theme
-from core.jarvis.umb.umb_daemon import umb
+from core.jarvis.umb.umb_daemon import ensure_lore_services_started, ensure_sensory_services_started, umb
 
 
 class JarvisMainWindow(QMainWindow):
@@ -106,7 +106,15 @@ class JarvisMainWindow(QMainWindow):
         self.telemetry_label.setStyleSheet(f"color: {MUTED_TEXT}; padding-left: 12px;")
         status_bar.addPermanentWidget(self.telemetry_label)
 
+        self.stop_pipeline_button = QPushButton("Stop Pipeline", self)
+        self.stop_pipeline_button.setEnabled(False)
+        self.stop_pipeline_button.clicked.connect(self.request_pipeline_cancel)
+        status_bar.addPermanentWidget(self.stop_pipeline_button)
+
     def _init_workers(self) -> None:
+        ensure_lore_services_started()
+        ensure_sensory_services_started()
+
         self.telemetry_thread = QThread(self)
         self.telemetry_worker = TelemetryWorker()
         self.telemetry_worker.moveToThread(self.telemetry_thread)
@@ -146,6 +154,7 @@ class JarvisMainWindow(QMainWindow):
         self.roster_panel.template_selected.connect(self.on_catalog_item_selected)
         self.canvas_page.back_requested.connect(self.show_chat_page)
         self.canvas_page.blueprint_submitted.connect(self.on_blueprint_submitted)
+        self.canvas_page.cancel_requested.connect(self.request_pipeline_cancel)
         self.chat_controller.blueprint_requested.connect(self.on_blueprint_submitted)
 
     @pyqtSlot()
@@ -169,6 +178,8 @@ class JarvisMainWindow(QMainWindow):
     @pyqtSlot(dict)
     def on_blueprint_submitted(self, payload: dict) -> None:
         self.current_execution_id = str(payload.get("execution_id") or "") or None
+        self.stop_pipeline_button.setEnabled(bool(self.current_execution_id))
+        self.canvas_page.set_can_cancel(bool(self.current_execution_id))
         self.heartbeat_worker.set_execution_id(self.current_execution_id)
         self.cognitive_sync_worker.track_execution(self.current_execution_id)
 
@@ -184,14 +195,38 @@ class JarvisMainWindow(QMainWindow):
         )
         self.statusBar().showMessage("Pipeline blueprint dispatched to the background orchestrator", 3200)
 
+    @pyqtSlot()
+    @pyqtSlot(str)
+    def request_pipeline_cancel(self, execution_id: str | None = None) -> None:
+        target_execution = str(execution_id or self.current_execution_id or "").strip()
+        if not target_execution:
+            return
+        umb.log_event(
+            "UI_COMMAND",
+            {
+                "cmd": "/pipeline_cancel",
+                "args": {"execution_id": target_execution, "reason": "user_cancelled"},
+                "source": "matrix_window",
+                "timestamp": time.time(),
+            },
+        )
+        self.pipeline_label.setText(f"Cancellation requested for {target_execution[:8]}")
+        self.statusBar().showMessage("Pipeline cancellation requested", 3200)
+
     @pyqtSlot(dict)
     def _handle_execution_status(self, payload: dict) -> None:
         execution_id = str(payload.get("execution_id") or "")
         status = str(payload.get("status") or "unknown").lower()
         current_node = str(payload.get("current_node_id") or "")
         self.pipeline_label.setText(f"Execution {execution_id[:8]}  |  {status}  |  {current_node or 'idle'}")
+        if status in {"queued", "running"} and execution_id == (self.current_execution_id or execution_id):
+            self.stop_pipeline_button.setEnabled(True)
+            self.canvas_page.set_can_cancel(True)
         if status in {"succeeded", "failed", "cancelled"} and execution_id == (self.current_execution_id or ""):
             self.heartbeat_worker.set_execution_id(None)
+            self.stop_pipeline_button.setEnabled(False)
+            self.canvas_page.set_can_cancel(False)
+            self.current_execution_id = None
 
     @pyqtSlot(str)
     def _handle_worker_status(self, text: str) -> None:
@@ -210,6 +245,8 @@ class JarvisMainWindow(QMainWindow):
     def _handle_pipeline_fault(self, text: str) -> None:
         self.pipeline_label.setText(text)
         self.statusBar().showMessage(text, 4000)
+        self.stop_pipeline_button.setEnabled(False)
+        self.canvas_page.set_can_cancel(False)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if hasattr(self, "heartbeat_worker") and self.heartbeat_worker.isRunning():
@@ -231,4 +268,7 @@ class JarvisMainWindow(QMainWindow):
 
 
 __all__ = ["JarvisMainWindow"]
+
+
+
 

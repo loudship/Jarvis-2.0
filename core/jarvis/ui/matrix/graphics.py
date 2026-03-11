@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import math
+import weakref
 from typing import Any
 
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (
     QGraphicsItem,
@@ -147,6 +148,10 @@ class JarvisPortAnchorItem(QGraphicsObject):
 
 
 class JarvisNodeItem(QGraphicsObject):
+    _pulse_timer: QTimer | None = None
+    _pulse_nodes: "weakref.WeakSet[JarvisNodeItem]" = weakref.WeakSet()
+    _pulse_phase = 0.0
+
     def __init__(self, template: NodeTemplate, node_id: str, creation_index: int):
         super().__init__()
         self.template = template
@@ -172,6 +177,34 @@ class JarvisNodeItem(QGraphicsObject):
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self.setZValue(2)
 
+    @classmethod
+    def _ensure_pulse_timer(cls) -> None:
+        if cls._pulse_timer is not None:
+            return
+        timer = QTimer()
+        timer.setInterval(80)
+        timer.timeout.connect(cls._advance_pulse)
+        cls._pulse_timer = timer
+
+    @classmethod
+    def _advance_pulse(cls) -> None:
+        cls._pulse_phase = (cls._pulse_phase + 0.35) % (math.pi * 2.0)
+        for node in list(cls._pulse_nodes):
+            node.update()
+        if cls._pulse_timer is not None and not cls._pulse_nodes:
+            cls._pulse_timer.stop()
+
+    def _set_pulsing(self, enabled: bool) -> None:
+        self._ensure_pulse_timer()
+        if enabled:
+            self._pulse_nodes.add(self)
+            if self._pulse_timer is not None and not self._pulse_timer.isActive():
+                self._pulse_timer.start()
+            return
+        self._pulse_nodes.discard(self)
+        if self._pulse_timer is not None and not self._pulse_nodes:
+            self._pulse_timer.stop()
+
     def _sync_geometry(self) -> None:
         port_rows = max(len(self._input_anchors), len(self._output_anchors), 1)
         self.height = max(self.height, 86.0 + (port_rows * 24.0))
@@ -187,6 +220,7 @@ class JarvisNodeItem(QGraphicsObject):
         self.runtime_status = str(status or "idle").lower()
         if summary:
             self.runtime_summary = str(summary)
+        self._set_pulsing(self.runtime_status == "running")
         self.update()
 
     def boundingRect(self) -> QRectF:
@@ -202,6 +236,14 @@ class JarvisNodeItem(QGraphicsObject):
         painter.setPen(QPen(border_color, 1.5))
         painter.setBrush(body_color)
         painter.drawRoundedRect(rect, 12.0, 12.0)
+
+        if self.runtime_status == "running":
+            pulse_strength = (math.sin(self._pulse_phase) + 1.0) * 0.5
+            pulse_color = QColor(self.accent)
+            pulse_color.setAlpha(70 + int(pulse_strength * 80))
+            painter.setPen(QPen(pulse_color, 3.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(-2.0, -2.0, 2.0, 2.0), 14.0, 14.0)
 
         header_rect = QRectF(0.0, 0.0, self.width, self._header_height)
         header_color = QColor(self.accent)
@@ -283,6 +325,12 @@ class JarvisCanvasScene(QGraphicsScene):
     def iter_node_items(self) -> list[JarvisNodeItem]:
         nodes = [item for item in self.items() if isinstance(item, JarvisNodeItem)]
         return sorted(nodes, key=lambda item: item.creation_index)
+
+    def selected_node_item(self) -> JarvisNodeItem | None:
+        for item in self.selectedItems():
+            if isinstance(item, JarvisNodeItem):
+                return item
+        return None
 
     def iter_edge_items(self) -> list[JarvisEdgeItem]:
         edges = [
@@ -553,4 +601,3 @@ __all__ = [
     "NodeItem",
     "PortAnchorItem",
 ]
-

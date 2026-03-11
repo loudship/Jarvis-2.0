@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 
 from core.jarvis.ui.matrix.node_catalog import get_node_template
 from core.jarvis.ui.matrix.stream_buffer import StreamBuffer
+from core.jarvis.umb.umb_daemon import umb
 
 
 class OmniAgentChatController(QObject):
@@ -25,6 +27,12 @@ class OmniAgentChatController(QObject):
         self._heartbeat_key = "matrix_ui:preview-session"
         self._chat_session_id = ""
         self._workspace_root = "C:/Jarvis"
+        self._last_voice_event_id = self._bootstrap_voice_cursor()
+
+        self._voice_event_timer = QTimer(self)
+        self._voice_event_timer.setInterval(750)
+        self._voice_event_timer.timeout.connect(self._poll_voice_transcriptions)
+        self._voice_event_timer.start()
 
     def configure_pipeline_context(
         self,
@@ -129,6 +137,27 @@ class OmniAgentChatController(QObject):
             operations.append({"type": "stream_text", "stream_key": stream_key, "text": str(item.get("text") or "")})
         self._append_operations(operations)
 
+    @pyqtSlot()
+    def _poll_voice_transcriptions(self) -> None:
+        try:
+            rows = umb.execute_read(
+                """
+                SELECT id, payload
+                FROM system_events
+                WHERE event_type = 'voice_transcription' AND id > ?
+                ORDER BY id ASC
+                """,
+                (self._last_voice_event_id,),
+            )
+        except Exception:
+            return
+
+        for row in rows:
+            self._last_voice_event_id = max(self._last_voice_event_id, int(row["id"] or 0))
+            text = self._extract_voice_text(row["payload"])
+            if text:
+                self.queue_user_prompt(text)
+
     def _build_user_input_blueprint(self, prompt: str) -> dict[str, Any]:
         user_template = get_node_template("user_input")
         omni_template = get_node_template("omni_agent")
@@ -202,6 +231,39 @@ class OmniAgentChatController(QObject):
         normalized = [dict(operation) for operation in operations]
         self._history.extend(normalized)
         self.operations_ready.emit(normalized)
+
+    def _bootstrap_voice_cursor(self) -> int:
+        try:
+            rows = umb.execute_read(
+                """
+                SELECT COALESCE(MAX(id), 0) AS max_id
+                FROM system_events
+                WHERE event_type = 'voice_transcription'
+                """
+            )
+        except Exception:
+            return 0
+        if not rows:
+            return 0
+        return int(rows[0]["max_id"] or 0)
+
+    @staticmethod
+    def _extract_voice_text(payload: Any) -> str:
+        if isinstance(payload, bytes):
+            payload = payload.decode("utf-8", errors="ignore")
+        if isinstance(payload, str):
+            raw = payload.strip()
+            if not raw:
+                return ""
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                return raw
+        elif isinstance(payload, dict):
+            parsed = payload
+        else:
+            return str(payload or "").strip()
+        return str(parsed.get("text") or "").strip()
 
     @staticmethod
     def _default_history() -> list[dict[str, Any]]:

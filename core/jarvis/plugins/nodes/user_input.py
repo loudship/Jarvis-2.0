@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from core.jarvis.plugins.base import BaseNodePlugin, PluginExecutionContext, PluginExecutionResult, PluginPortSpec
+from core.jarvis.plugins.base import (
+    BaseNodePlugin,
+    PluginConfigField,
+    PluginExecutionContext,
+    PluginExecutionResult,
+    PluginPortSpec,
+)
 
 
 class UserInputNodePlugin(BaseNodePlugin):
@@ -18,6 +24,24 @@ class UserInputNodePlugin(BaseNodePlugin):
     input_ports = ()
     output_ports = (PluginPortSpec("prompt", "Prompt", "output", "text", multiple=True),)
     default_config = {"prompt": "", "source": "matrix_chat"}
+    config_fields = (
+        PluginConfigField(
+            "prompt",
+            "Prompt",
+            "text",
+            default="",
+            placeholder="Type the outbound user prompt...",
+            help_text="Text payload handed to downstream nodes.",
+        ),
+        PluginConfigField(
+            "source",
+            "Source",
+            "select",
+            default="matrix_chat",
+            options=(("matrix_chat", "Matrix Chat"), ("omni_agent_chat_dock", "Omni-Agent Dock"), ("node_canvas", "Node Canvas")),
+            help_text="UI surface that captured the prompt.",
+        ),
+    )
 
     def execute(self, context: PluginExecutionContext) -> PluginExecutionResult:
         prompt = str(context.config.get("prompt") or "").strip()

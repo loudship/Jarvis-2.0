@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import logging
 import queue
@@ -6,6 +8,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
+
+from core.jarvis.os_bridge.affinity_manager import affinity
 
 logger = logging.getLogger("UMB_Daemon")
 
@@ -30,29 +34,39 @@ class UMB_Daemon:
         self._reader_conn = self._create_reader_connection()
         self._bootstrap_schema()
 
-        self._writer_thread = threading.Thread(
-            target=self._committer_loop,
-            daemon=True,
-            name="UMB_Writer_Thread",
-        )
+        self._writer_thread = threading.Thread(target=self._committer_loop, daemon=True, name="UMB_Writer_Thread")
         self._writer_thread.start()
+
+        self.digestor = None
+        self.embedding_router = None
+        self.vector_engine = None
+        self.lore_watcher = None
+        self._lore_services_started = False
+        self._lore_boot_generation = 0
+        self._lore_services_lock = threading.Lock()
+
+        self.jarvis_ear = None
+        self._sensory_services_started = False
+        self._sensory_boot_generation = 0
+        self._sensory_services_lock = threading.Lock()
         logger.info("UMB: Async Committer online. WAL Mode active.")
+
+    def _configure_connection(self, conn: sqlite3.Connection) -> sqlite3.Connection:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA cache_size=-64000;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.row_factory = sqlite3.Row
+        return conn
 
     def _create_reader_connection(self):
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA cache_size=-64000;")
-        conn.row_factory = sqlite3.Row
-        return conn
+        return self._configure_connection(conn)
 
     def _create_writer_connection(self):
         conn = sqlite3.connect(self.db_path, check_same_thread=True)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA cache_size=-64000;")
-        conn.row_factory = sqlite3.Row
-        return conn
+        return self._configure_connection(conn)
 
     def _bootstrap_schema(self):
         queries = [
@@ -68,11 +82,28 @@ class UMB_Daemon:
                 module TEXT,
                 payload JSON
             )""",
+            """CREATE TABLE IF NOT EXISTS lore_files (
+                path TEXT PRIMARY KEY,
+                source_hash TEXT,
+                modified_at REAL,
+                file_size INTEGER DEFAULT 0,
+                created_at REAL,
+                updated_at REAL
+            )""",
             """CREATE TABLE IF NOT EXISTS genesis_lore (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 entity_name TEXT,
                 content TEXT,
-                embedding BLOB
+                embedding BLOB,
+                source_path TEXT REFERENCES lore_files(path) ON DELETE CASCADE,
+                source_hash TEXT,
+                source_mtime REAL,
+                chunk_index INTEGER DEFAULT 0,
+                token_count INTEGER DEFAULT 0,
+                faiss_id INTEGER,
+                content_sha256 TEXT,
+                created_at REAL,
+                updated_at REAL
             )""",
             """CREATE TABLE IF NOT EXISTS pipeline_executions (
                 execution_id TEXT PRIMARY KEY,
@@ -124,6 +155,34 @@ class UMB_Daemon:
                 payload TEXT,
                 updated_at REAL
             )""",
+        ]
+        with self._reader_conn:
+            for query in queries:
+                self._reader_conn.execute(query)
+            self._ensure_lore_schema(self._reader_conn)
+            for query in self._index_queries():
+                self._reader_conn.execute(query)
+
+    def _ensure_lore_schema(self, conn: sqlite3.Connection) -> None:
+        existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(genesis_lore)")}
+        lore_columns = {
+            "source_path": "TEXT",
+            "source_hash": "TEXT",
+            "source_mtime": "REAL",
+            "chunk_index": "INTEGER DEFAULT 0",
+            "token_count": "INTEGER DEFAULT 0",
+            "faiss_id": "INTEGER",
+            "content_sha256": "TEXT",
+            "created_at": "REAL",
+            "updated_at": "REAL",
+        }
+        for column_name, column_def in lore_columns.items():
+            if column_name not in existing_columns:
+                conn.execute(f"ALTER TABLE genesis_lore ADD COLUMN {column_name} {column_def}")
+
+    @staticmethod
+    def _index_queries() -> list[str]:
+        return [
             "CREATE INDEX IF NOT EXISTS idx_events_type ON system_events(event_type);",
             "CREATE INDEX IF NOT EXISTS idx_events_time ON system_events(timestamp);",
             "CREATE INDEX IF NOT EXISTS idx_pipeline_exec_status ON pipeline_executions(status, updated_at);",
@@ -132,12 +191,14 @@ class UMB_Daemon:
             "CREATE INDEX IF NOT EXISTS idx_pipeline_results_exec ON pipeline_results(execution_id, id);",
             "CREATE INDEX IF NOT EXISTS idx_pipeline_results_session ON pipeline_results(ui_session_id, id);",
             "CREATE INDEX IF NOT EXISTS idx_ui_heartbeats_updated ON ui_heartbeats(updated_at);",
+            "CREATE INDEX IF NOT EXISTS idx_lore_files_hash ON lore_files(source_hash);",
+            "CREATE INDEX IF NOT EXISTS idx_genesis_lore_source_path ON genesis_lore(source_path, chunk_index);",
+            "CREATE INDEX IF NOT EXISTS idx_genesis_lore_faiss_id ON genesis_lore(faiss_id);",
+            "CREATE INDEX IF NOT EXISTS idx_genesis_lore_content_hash ON genesis_lore(content_sha256);",
         ]
-        with self._reader_conn:
-            for query in queries:
-                self._reader_conn.execute(query)
 
     def _committer_loop(self):
+        affinity.pin_current_thread_to_ccd1_background()
         writer_conn = self._create_writer_connection()
         while self._active or not self._write_queue.empty():
             try:
@@ -151,18 +212,17 @@ class UMB_Daemon:
                     self._write_queue.task_done()
             except queue.Empty:
                 continue
-
         writer_conn.close()
 
-    def commit_async(self, query: str, params: Tuple[Any, ...] = ()):  # Non-blocking
+    def commit_async(self, query: str, params: Tuple[Any, ...] = ()):
         self._write_queue.put((query, params))
+
+    def flush_async_writes(self) -> None:
+        self._write_queue.join()
 
     def log_event(self, event_type: str, data: Any):
         payload = json.dumps(data, ensure_ascii=False) if not isinstance(data, str) else data
-        self.commit_async(
-            "INSERT INTO system_events (event_type, payload) VALUES (?, ?)",
-            (event_type, payload),
-        )
+        self.commit_async("INSERT INTO system_events (event_type, payload) VALUES (?, ?)", (event_type, payload))
 
     def execute_read(self, query: str, params: Tuple[Any, ...] = ()) -> List[sqlite3.Row]:
         with self._read_lock:
@@ -170,18 +230,9 @@ class UMB_Daemon:
             cursor.execute(query, params)
             return cursor.fetchall()
 
-    def upsert_ui_heartbeat(
-        self,
-        heartbeat_key: str,
-        ui_session_id: str,
-        execution_id: str | None = None,
-        payload: Any | None = None,
-        updated_at: float | None = None,
-    ) -> None:
+    def upsert_ui_heartbeat(self, heartbeat_key: str, ui_session_id: str, execution_id: str | None = None, payload: Any | None = None, updated_at: float | None = None) -> None:
         timestamp = float(updated_at if updated_at is not None else time.time())
-        payload_text = None
-        if payload is not None:
-            payload_text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        payload_text = payload if isinstance(payload, str) else (json.dumps(payload, ensure_ascii=False) if payload is not None else None)
         self.commit_async(
             """
             INSERT INTO ui_heartbeats (heartbeat_key, ui_session_id, execution_id, payload, updated_at)
@@ -207,36 +258,14 @@ class UMB_Daemon:
         )
         return rows[0] if rows else None
 
-    def create_pipeline_execution(
-        self,
-        execution_id: str,
-        graph_id: str,
-        ui_session_id: str,
-        heartbeat_key: str,
-        status: str,
-        blueprint: Dict[str, Any],
-        source: str = "matrix_window",
-        submitted_at: float | None = None,
-    ) -> None:
+    def create_pipeline_execution(self, execution_id: str, graph_id: str, ui_session_id: str, heartbeat_key: str, status: str, blueprint: Dict[str, Any], source: str = "matrix_window", submitted_at: float | None = None) -> None:
         now = float(time.time())
         submit_ts = float(submitted_at if submitted_at is not None else now)
         self.commit_async(
             """
             INSERT INTO pipeline_executions (
-                execution_id,
-                graph_id,
-                ui_session_id,
-                heartbeat_key,
-                status,
-                current_node_id,
-                source,
-                blueprint_json,
-                error,
-                created_at,
-                submitted_at,
-                started_at,
-                finished_at,
-                updated_at
+                execution_id, graph_id, ui_session_id, heartbeat_key, status, current_node_id, source, blueprint_json, error,
+                created_at, submitted_at, started_at, finished_at, updated_at
             )
             VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, NULL, NULL, ?)
             ON CONFLICT(execution_id) DO UPDATE SET
@@ -249,30 +278,10 @@ class UMB_Daemon:
                 submitted_at = excluded.submitted_at,
                 updated_at = excluded.updated_at
             """,
-            (
-                execution_id,
-                graph_id,
-                ui_session_id,
-                heartbeat_key,
-                status,
-                source,
-                json.dumps(blueprint, ensure_ascii=False),
-                now,
-                submit_ts,
-                now,
-            ),
+            (execution_id, graph_id, ui_session_id, heartbeat_key, status, source, json.dumps(blueprint, ensure_ascii=False), now, submit_ts, now),
         )
 
-    def update_pipeline_execution(
-        self,
-        execution_id: str,
-        *,
-        status: str | None = None,
-        current_node_id: str | None = None,
-        error: str | None = None,
-        started_at: float | None = None,
-        finished_at: float | None = None,
-    ) -> None:
+    def update_pipeline_execution(self, execution_id: str, *, status: str | None = None, current_node_id: str | None = None, error: str | None = None, started_at: float | None = None, finished_at: float | None = None) -> None:
         assignments = ["updated_at = ?"]
         params: list[Any] = [time.time()]
         if status is not None:
@@ -291,43 +300,15 @@ class UMB_Daemon:
             assignments.append("finished_at = ?")
             params.append(float(finished_at))
         params.append(execution_id)
-        self.commit_async(
-            f"UPDATE pipeline_executions SET {', '.join(assignments)} WHERE execution_id = ?",
-            tuple(params),
-        )
+        self.commit_async(f"UPDATE pipeline_executions SET {', '.join(assignments)} WHERE execution_id = ?", tuple(params))
 
-    def upsert_pipeline_node_run(
-        self,
-        execution_id: str,
-        node_id: str,
-        template_id: str,
-        ordinal: int,
-        status: str,
-        *,
-        summary: str | None = None,
-        error: str | None = None,
-        output_manifest: Any | None = None,
-        started_at: float | None = None,
-        finished_at: float | None = None,
-    ) -> None:
+    def upsert_pipeline_node_run(self, execution_id: str, node_id: str, template_id: str, ordinal: int, status: str, *, summary: str | None = None, error: str | None = None, output_manifest: Any | None = None, started_at: float | None = None, finished_at: float | None = None) -> None:
         now = float(time.time())
-        manifest_text = None
-        if output_manifest is not None:
-            manifest_text = output_manifest if isinstance(output_manifest, str) else json.dumps(output_manifest, ensure_ascii=False)
+        manifest_text = output_manifest if isinstance(output_manifest, str) else (json.dumps(output_manifest, ensure_ascii=False) if output_manifest is not None else None)
         self.commit_async(
             """
             INSERT INTO pipeline_node_runs (
-                execution_id,
-                node_id,
-                template_id,
-                ordinal,
-                status,
-                summary,
-                error,
-                output_manifest_json,
-                started_at,
-                finished_at,
-                updated_at
+                execution_id, node_id, template_id, ordinal, status, summary, error, output_manifest_json, started_at, finished_at, updated_at
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(execution_id, node_id) DO UPDATE SET
@@ -341,68 +322,128 @@ class UMB_Daemon:
                 finished_at = excluded.finished_at,
                 updated_at = excluded.updated_at
             """,
-            (
-                execution_id,
-                node_id,
-                template_id,
-                int(ordinal),
-                status,
-                summary,
-                error,
-                manifest_text,
-                started_at,
-                finished_at,
-                now,
-            ),
+            (execution_id, node_id, template_id, int(ordinal), status, summary, error, manifest_text, started_at, finished_at, now),
         )
 
-    def append_pipeline_result(
-        self,
-        execution_id: str,
-        ui_session_id: str,
-        node_id: str,
-        output_port_id: str,
-        payload_type: str,
-        file_path: str,
-        *,
-        summary: str = "",
-        metadata: Any | None = None,
-        timestamp: float | None = None,
-    ) -> None:
-        metadata_text = None
-        if metadata is not None:
-            metadata_text = metadata if isinstance(metadata, str) else json.dumps(metadata, ensure_ascii=False)
+    def append_pipeline_result(self, execution_id: str, ui_session_id: str, node_id: str, output_port_id: str, payload_type: str, file_path: str, *, summary: str = "", metadata: Any | None = None, timestamp: float | None = None) -> None:
+        metadata_text = metadata if isinstance(metadata, str) else (json.dumps(metadata, ensure_ascii=False) if metadata is not None else None)
         self.commit_async(
             """
             INSERT INTO pipeline_results (
-                execution_id,
-                ui_session_id,
-                node_id,
-                output_port_id,
-                payload_type,
-                file_path,
-                summary,
-                metadata_json,
-                timestamp
+                execution_id, ui_session_id, node_id, output_port_id, payload_type, file_path, summary, metadata_json, timestamp
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                execution_id,
-                ui_session_id,
-                node_id,
-                output_port_id,
-                payload_type,
-                file_path,
-                summary,
-                metadata_text,
-                float(timestamp if timestamp is not None else time.time()),
-            ),
+            (execution_id, ui_session_id, node_id, output_port_id, payload_type, file_path, summary, metadata_text, float(timestamp if timestamp is not None else time.time())),
         )
 
+    def ensure_lore_services_started(self, *, workspace_root: str = "C:/Jarvis/workspace", model_path: str | None = None) -> None:
+        with self._lore_services_lock:
+            if self._lore_services_started:
+                return
+            try:
+                from core.jarvis.umb.digestor import Digestor
+                from core.jarvis.umb.embedding_router import EmbeddingRouter
+                from core.jarvis.umb.lore_watcher import LoreWatcher
+                from core.jarvis.umb.vector_engine import vector_engine
+
+                self.digestor = Digestor()
+                self.vector_engine = vector_engine
+                self.embedding_router = EmbeddingRouter(model_path=model_path, vector_engine=vector_engine, digestor=self.digestor)
+                self.vector_engine.bind_embedding_router(self.embedding_router)
+                self.lore_watcher = LoreWatcher(workspace_root=workspace_root, text_callback=self.embedding_router)
+                self.lore_watcher.start()
+                self._lore_services_started = True
+                self._lore_boot_generation += 1
+                logger.info("UMB lore services online for %s", workspace_root)
+            except Exception as exc:
+                logger.warning("UMB lore services degraded: %s", exc)
+                if self.lore_watcher is not None:
+                    try:
+                        self.lore_watcher.stop()
+                    except Exception:
+                        pass
+                if self.embedding_router is not None:
+                    try:
+                        self.embedding_router.shutdown()
+                    except Exception:
+                        pass
+                self.digestor = None
+                self.embedding_router = None
+                self.vector_engine = None
+                self.lore_watcher = None
+                self._lore_services_started = False
+
+    def start_lore_services(self, *, workspace_root: str = "C:/Jarvis/workspace", model_path: str | None = None) -> None:
+        self.ensure_lore_services_started(workspace_root=workspace_root, model_path=model_path)
+
+    def shutdown_lore_services(self) -> None:
+        with self._lore_services_lock:
+            if self.lore_watcher is not None:
+                try:
+                    self.lore_watcher.stop()
+                except Exception:
+                    pass
+            if self.embedding_router is not None:
+                try:
+                    self.embedding_router.shutdown()
+                except Exception:
+                    pass
+            if self.vector_engine is not None:
+                try:
+                    self.vector_engine.shutdown()
+                except Exception:
+                    pass
+            self.digestor = None
+            self.embedding_router = None
+            self.vector_engine = None
+            self.lore_watcher = None
+            self._lore_services_started = False
+
+    def ensure_sensory_services_started(self, *, sample_rate: int = 16000, input_device_index: int | None = None) -> None:
+        with self._sensory_services_lock:
+            if self._sensory_services_started and self.jarvis_ear is not None and self.jarvis_ear.is_alive():
+                return
+            try:
+                from core.jarvis.sensory.audio_listener import JarvisEar
+
+                self.jarvis_ear = JarvisEar(sample_rate=sample_rate, input_device_index=input_device_index)
+                self.jarvis_ear.start()
+                self._sensory_services_started = True
+                self._sensory_boot_generation += 1
+                logger.info("UMB sensory services online at %s Hz", sample_rate)
+            except Exception as exc:
+                logger.warning("UMB sensory services degraded: %s", exc)
+                if self.jarvis_ear is not None:
+                    try:
+                        self.jarvis_ear.stop()
+                    except Exception:
+                        pass
+                self.jarvis_ear = None
+                self._sensory_services_started = False
+
+    def start_sensory_services(self, *, sample_rate: int = 16000, input_device_index: int | None = None) -> None:
+        self.ensure_sensory_services_started(sample_rate=sample_rate, input_device_index=input_device_index)
+
+    def shutdown_sensory_services(self) -> None:
+        with self._sensory_services_lock:
+            if self.jarvis_ear is not None:
+                try:
+                    self.jarvis_ear.stop()
+                except Exception:
+                    pass
+                try:
+                    self.jarvis_ear.join(timeout=2.0)
+                except Exception:
+                    pass
+            self.jarvis_ear = None
+            self._sensory_services_started = False
+
     def shutdown(self):
+        self.shutdown_sensory_services()
+        self.shutdown_lore_services()
         self._active = False
-        self._write_queue.join()
+        self.flush_async_writes()
         if self._writer_thread.is_alive():
             self._writer_thread.join(timeout=5.0)
         try:
@@ -415,4 +456,22 @@ UniversalMemoryBus = UMB_Daemon
 umb = UMB_Daemon()
 
 
-__all__ = ["UMB_Daemon", "UniversalMemoryBus", "umb"]
+def ensure_lore_services_started(*, workspace_root: str = "C:/Jarvis/workspace", model_path: str | None = None) -> None:
+    umb.ensure_lore_services_started(workspace_root=workspace_root, model_path=model_path)
+
+
+def ensure_sensory_services_started(*, sample_rate: int = 16000, input_device_index: int | None = None) -> None:
+    umb.ensure_sensory_services_started(sample_rate=sample_rate, input_device_index=input_device_index)
+
+
+__all__ = [
+    "UMB_Daemon",
+    "UniversalMemoryBus",
+    "ensure_lore_services_started",
+    "ensure_sensory_services_started",
+    "umb",
+]
+
+
+
+

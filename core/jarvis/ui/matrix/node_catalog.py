@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.jarvis.plugins.base import PluginConfigField
 from core.jarvis.plugins.registry import iter_node_plugins
 from core.jarvis.ui.matrix.pipeline_blueprint import PortSpec, PortType
 
@@ -16,6 +17,7 @@ class NodeTemplate:
     inputs: tuple[PortSpec, ...] = field(default_factory=tuple)
     outputs: tuple[PortSpec, ...] = field(default_factory=tuple)
     config: dict[str, Any] = field(default_factory=dict)
+    config_schema: tuple[PluginConfigField, ...] = field(default_factory=tuple)
     runtime: dict[str, Any] = field(default_factory=dict)
     description: str = ""
 
@@ -27,7 +29,6 @@ NODE_TEMPLATES: tuple[NodeTemplate, ...] = ()
 NODE_TEMPLATE_MAP: dict[str, NodeTemplate] = {}
 
 
-
 def _port_type_from_plugin(port_type: str) -> PortType:
     normalized = str(port_type or "any").lower()
     if normalized == PortType.TEXT.value:
@@ -37,7 +38,6 @@ def _port_type_from_plugin(port_type: str) -> PortType:
     if normalized == PortType.COMMAND.value:
         return PortType.COMMAND
     return PortType.ANY
-
 
 
 def _build_template(plugin) -> NodeTemplate:
@@ -68,11 +68,11 @@ def _build_template(plugin) -> NodeTemplate:
             )
             for port in plugin.output_ports
         ),
-        config=dict(plugin.default_config or {}),
+        config=plugin.resolved_default_config() if hasattr(plugin, "resolved_default_config") else dict(plugin.default_config or {}),
+        config_schema=tuple(getattr(plugin, "config_fields", ()) or ()),
         runtime=plugin.runtime_manifest(),
         description=str(plugin.description or ""),
     )
-
 
 
 def _refresh_catalog(*, force_reload: bool = False) -> tuple[NodeTemplate, ...]:
@@ -82,12 +82,10 @@ def _refresh_catalog(*, force_reload: bool = False) -> tuple[NodeTemplate, ...]:
     return NODE_TEMPLATES
 
 
-
 def iter_node_templates(*, force_reload: bool = False) -> tuple[NodeTemplate, ...]:
     if force_reload or not NODE_TEMPLATES:
         return _refresh_catalog(force_reload=force_reload)
     return NODE_TEMPLATES
-
 
 
 def get_node_template(template_id: str) -> NodeTemplate:

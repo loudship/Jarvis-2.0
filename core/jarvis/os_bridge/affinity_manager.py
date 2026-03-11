@@ -594,6 +594,54 @@ class AffinityManager:
 
         return False
 
+    def pin_current_thread_to_ccd1_background(self) -> bool:
+        """Phase 7 compatibility helper for CCD1-bound background services."""
+        return self.enforce_thread_background()
+
+    def pin_process_to_ccd1(self, pid: Optional[int] = None) -> bool:
+        """Best-effort process pinning to logical cores 16-31 using psutil with Win32 fallback."""
+        target_pid = int(pid if pid is not None else os.getpid())
+        lane_name = "CCD1 Process Lane (16-31)"
+        logical_ids = list(range(16, 32))
+
+        if psutil is not None:
+            try:
+                process = psutil.Process(target_pid)
+                process.cpu_affinity(logical_ids)
+                return self.verify_ccd1_process_affinity(target_pid)
+            except Exception as exc:
+                logger.debug("psutil process affinity fault (%s): %s", lane_name, exc)
+
+        process_handle = self._open_process_handle(target_pid)
+        if process_handle is None:
+            logger.warning("Process affinity skipped (%s): handle unavailable.", lane_name)
+            return False
+
+        try:
+            return self._set_process_affinity_on_handle(process_handle, self.CCD1_MASK, lane_name)
+        finally:
+            try:
+                self.kernel32.CloseHandle(process_handle)
+            except Exception:
+                pass
+
+    def verify_ccd1_process_affinity(self, pid: Optional[int] = None) -> bool:
+        """Return True when the process is restricted to logical cores on CCD1 only."""
+        if psutil is None:
+            return False
+
+        target_pid = int(pid if pid is not None else os.getpid())
+        try:
+            process = psutil.Process(target_pid)
+            current = tuple(sorted(int(core) for core in process.cpu_affinity()))
+        except Exception as exc:
+            logger.debug("Process affinity verification fault for pid=%s: %s", target_pid, exc)
+            return False
+
+        allowed = set(range(16, 32))
+        current_set = set(current)
+        return bool(current_set) and current_set.issubset(allowed)
+
     def enforce_process_governor(self, pattern: str) -> bool:
         if self.kernel32 is None or psutil is None:
             logger.warning("Process governor skipped for '%s': unavailable runtime bridge.", pattern)
@@ -852,3 +900,4 @@ __all__ = [
     "THREAD_PRIORITY_HIGHEST",
     "IDLE_PRIORITY_CLASS",
 ]
+

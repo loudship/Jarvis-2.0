@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -70,6 +71,7 @@ class ChatControllerTests(unittest.TestCase):
         self.assertIn("[result] omni_agent_001.response | final artifact | C:/Jarvis/data/pipeline_cache/final.txt", page_text)
 
         controller.stream_buffer._timer.stop()
+        controller._voice_event_timer.stop()
         page.close()
         dock.close()
 
@@ -102,7 +104,30 @@ class ChatControllerTests(unittest.TestCase):
         self.assertIn("[local] Draft a local execution plan", dock.transcript.toPlainText())
 
         controller.stream_buffer._timer.stop()
+        controller._voice_event_timer.stop()
         dock.close()
+
+    def test_voice_transcriptions_auto_queue_user_prompts(self) -> None:
+        with mock.patch(
+            "core.jarvis.ui.matrix.chat_controller.umb.execute_read",
+            side_effect=[
+                [{"max_id": 0}],
+                [{"id": 1, "payload": '{"text": "Open the matrix canvas"}'}],
+            ],
+        ):
+            controller = OmniAgentChatController()
+            requested: list[dict] = []
+            controller.blueprint_requested.connect(requested.append)
+
+            controller._poll_voice_transcriptions()
+            QCoreApplication.processEvents()
+
+        self.assertEqual(1, len(requested))
+        self.assertEqual("Open the matrix canvas", requested[0]["nodes"][0]["config"]["prompt"])
+        self.assertIn("[local] Open the matrix canvas", "\n".join(item["text"] for item in controller.snapshot() if item["type"] == "line"))
+
+        controller.stream_buffer._timer.stop()
+        controller._voice_event_timer.stop()
 
 
 if __name__ == "__main__":

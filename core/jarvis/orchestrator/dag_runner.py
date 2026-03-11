@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import multiprocessing as mp
 import queue
 import threading
@@ -13,9 +14,64 @@ from core.jarvis.orchestrator.prefetcher import Prefetcher
 from core.jarvis.orchestrator.temp_cache import DEFAULT_CACHE_ROOT
 from core.jarvis.umb.umb_daemon import umb
 
+logger = logging.getLogger("Matrix_DagRunner")
+
 
 class ExecutionCancelled(RuntimeError):
     pass
+
+
+class NodeProcessFailure(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        node_id: str,
+        template_id: str,
+        failure_kind: str,
+        process_exitcode: int | None = None,
+        traceback_text: str = "",
+        result_payload: dict[str, Any] | None = None,
+    ):
+        super().__init__(str(message or f"Node {node_id} failed."))
+        self.node_id = str(node_id)
+        self.template_id = str(template_id)
+        self.failure_kind = str(failure_kind or "worker_failed")
+        self.process_exitcode = None if process_exitcode is None else int(process_exitcode)
+        self.traceback_text = str(traceback_text or "")
+        self.result_payload = dict(result_payload or {})
+
+    @property
+    def summary(self) -> str:
+        return str(self.args[0]) if self.args else f"Node {self.node_id} failed."
+
+    def detail_text(self) -> str:
+        lines = [self.summary, f"failure_kind={self.failure_kind}"]
+        if self.process_exitcode is not None:
+            lines.append(f"process_exitcode={self.process_exitcode}")
+        raw_error = str(self.result_payload.get("error") or "").strip()
+        if raw_error and raw_error != self.summary:
+            lines.append(raw_error)
+        traceback_text = self.traceback_text.strip()
+        if traceback_text:
+            lines.append("traceback:")
+            lines.append(traceback_text)
+        return "\n".join(line for line in lines if line)
+
+    @classmethod
+    def from_result(cls, node_payload: dict[str, Any], result: dict[str, Any]) -> "NodeProcessFailure":
+        node_id = str(node_payload.get("id") or "")
+        template_id = str(node_payload.get("template_id") or "")
+        error_text = str(result.get("error") or f"Node {node_id} failed.")
+        return cls(
+            error_text,
+            node_id=node_id,
+            template_id=template_id,
+            failure_kind=str(result.get("failure_kind") or "worker_failed"),
+            process_exitcode=result.get("process_exitcode"),
+            traceback_text=str(result.get("traceback") or ""),
+            result_payload=result,
+        )
 
 
 class DagRunner:
@@ -106,7 +162,7 @@ class DagRunner:
                         self.lease.release(execution_id, node_id)
 
                 if not result.get("success"):
-                    raise RuntimeError(str(result.get("error") or f"Node {node_id} failed."))
+                    raise NodeProcessFailure.from_result(current_node, result)
 
                 manifests = list(result.get("outputs") or [])
                 outputs_by_node[node_id] = manifests
@@ -162,11 +218,21 @@ class DagRunner:
             return {"ok": True, "execution_id": execution_id}
         except Exception as exc:
             failed_at = time.time()
-            failure_reason = str(exc)
             status = "failed"
+            failure = self._build_failure_record(exc)
+            failure_summary = str(failure["summary"])
+            failure_detail = str(failure["detail"])
+            failure_kind = str(failure["failure_kind"])
+            process_exitcode = failure.get("process_exitcode")
+            traceback_text = str(failure.get("traceback") or "")
+
             if self._cancel_reason:
                 status = "failed" if "stale_ui_heartbeat" in self._cancel_reason else "cancelled"
-                failure_reason = self._cancel_reason
+                failure_summary = self._cancel_reason
+                failure_detail = self._cancel_reason
+                failure_kind = "cancelled"
+                process_exitcode = failure.get("process_exitcode")
+                traceback_text = ""
 
             if current_node is not None:
                 umb.upsert_pipeline_node_run(
@@ -175,8 +241,8 @@ class DagRunner:
                     current_node["template_id"],
                     current_ordinal,
                     status,
-                    summary=failure_reason,
-                    error=failure_reason,
+                    summary=failure_summary,
+                    error=failure_detail,
                     started_at=node_started_at or None,
                     finished_at=failed_at,
                 )
@@ -187,7 +253,22 @@ class DagRunner:
                         "node_id": current_node["id"],
                         "status": status,
                         "template_id": current_node["template_id"],
-                        "summary": failure_reason,
+                        "summary": failure_summary,
+                        "timestamp": failed_at,
+                    },
+                )
+                umb.log_event(
+                    "PIPELINE_NODE_FAILURE_DETAIL",
+                    {
+                        "execution_id": execution_id,
+                        "node_id": current_node["id"],
+                        "template_id": current_node["template_id"],
+                        "status": status,
+                        "summary": failure_summary,
+                        "error": failure_detail,
+                        "failure_kind": failure_kind,
+                        "process_exitcode": process_exitcode,
+                        "traceback": traceback_text,
                         "timestamp": failed_at,
                     },
                 )
@@ -196,7 +277,7 @@ class DagRunner:
                 execution_id,
                 status=status,
                 current_node_id=current_node["id"] if current_node else "",
-                error=failure_reason,
+                error=failure_summary,
                 finished_at=failed_at,
             )
             umb.log_event(
@@ -204,11 +285,18 @@ class DagRunner:
                 {
                     "execution_id": execution_id,
                     "status": status,
-                    "error": failure_reason,
+                    "error": failure_summary,
                     "timestamp": failed_at,
                 },
             )
-            return {"ok": False, "execution_id": execution_id, "error": failure_reason}
+            logger.warning(
+                "Pipeline execution %s %s at node %s: %s",
+                execution_id,
+                status,
+                current_node["id"] if current_node else "<none>",
+                failure_summary,
+            )
+            return {"ok": False, "execution_id": execution_id, "error": failure_summary}
         finally:
             with self._active_lock:
                 self._active_process = None
@@ -337,14 +425,34 @@ class DagRunner:
                 process.join(timeout=0.2)
 
             process.join(timeout=0.2)
+            process_exitcode = process.exitcode
             try:
                 result = result_queue.get(timeout=1.0)
             except queue.Empty:
                 result = None
 
             if result is None:
-                raise RuntimeError(f"Node {node_payload['id']} exited without a result payload.")
-            return result
+                raise NodeProcessFailure(
+                    f"Node {node_payload['id']} exited without a result payload.",
+                    node_id=str(node_payload["id"]),
+                    template_id=str(node_payload["template_id"]),
+                    failure_kind="no_result_payload",
+                    process_exitcode=process_exitcode,
+                )
+            if not isinstance(result, dict):
+                raise NodeProcessFailure(
+                    f"Node {node_payload['id']} returned an invalid result payload.",
+                    node_id=str(node_payload["id"]),
+                    template_id=str(node_payload["template_id"]),
+                    failure_kind="invalid_result_payload",
+                    process_exitcode=process_exitcode,
+                )
+
+            normalized = dict(result)
+            normalized.setdefault("process_exitcode", process_exitcode)
+            if not normalized.get("success") and process_exitcode not in (None, 0):
+                normalized.setdefault("failure_kind", "worker_failed")
+            return normalized
         finally:
             try:
                 result_queue.close()
@@ -369,6 +477,43 @@ class DagRunner:
     def _raise_if_cancelled(self) -> None:
         if self._cancel_reason:
             raise ExecutionCancelled(self._cancel_reason)
+
+    @staticmethod
+    def _build_failure_record(exc: Exception) -> dict[str, Any]:
+        if isinstance(exc, NodeProcessFailure):
+            return {
+                "summary": exc.summary,
+                "detail": exc.detail_text(),
+                "failure_kind": exc.failure_kind,
+                "process_exitcode": exc.process_exitcode,
+                "traceback": exc.traceback_text,
+            }
+        if isinstance(exc, TimeoutError):
+            summary = str(exc) or "Node execution timed out."
+            return {
+                "summary": summary,
+                "detail": f"{summary}\nfailure_kind=timeout",
+                "failure_kind": "timeout",
+                "process_exitcode": None,
+                "traceback": "",
+            }
+        if isinstance(exc, ExecutionCancelled):
+            summary = str(exc) or "cancelled"
+            return {
+                "summary": summary,
+                "detail": f"{summary}\nfailure_kind=cancelled",
+                "failure_kind": "cancelled",
+                "process_exitcode": None,
+                "traceback": "",
+            }
+        summary = str(exc) or exc.__class__.__name__
+        return {
+            "summary": summary,
+            "detail": f"{summary}\nfailure_kind=runner_exception",
+            "failure_kind": "runner_exception",
+            "process_exitcode": None,
+            "traceback": "",
+        }
 
     @staticmethod
     def _topological_sort(node_ids: list[str], edges: list[dict[str, Any]]) -> list[str]:
@@ -400,4 +545,4 @@ class DagRunner:
         return ordered
 
 
-__all__ = ["DagRunner", "ExecutionCancelled"]
+__all__ = ["DagRunner", "ExecutionCancelled", "NodeProcessFailure"]

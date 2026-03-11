@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtWidgets import QApplication
 
-from core.jarvis.ui.matrix.graphics import JarvisCanvasScene, JarvisEdgeItem
+from core.jarvis.ui.matrix.graphics import JarvisCanvasScene, JarvisEdgeItem, JarvisNodeItem
 from core.jarvis.ui.matrix.node_catalog import NodeTemplate
 from core.jarvis.ui.matrix.pipeline_blueprint import PortSpec, PortType
 
@@ -51,8 +51,8 @@ class GraphicsTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_graphics_use_template_accent_and_context_menu_spawns_registry_node(self) -> None:
-        template = NodeTemplate(
+    def _template(self) -> NodeTemplate:
+        return NodeTemplate(
             template_id="test_node",
             title="Test Node",
             accent="#ff5500",
@@ -62,7 +62,11 @@ class GraphicsTests(unittest.TestCase):
             config={},
             runtime={},
             description="Synthetic test node.",
+            config_schema=(),
         )
+
+    def test_graphics_use_template_accent_and_context_menu_spawns_registry_node(self) -> None:
+        template = self._template()
 
         with mock.patch("core.jarvis.ui.matrix.graphics.get_node_template", return_value=template), mock.patch(
             "core.jarvis.ui.matrix.graphics.iter_node_templates", return_value=(template,)
@@ -97,17 +101,7 @@ class GraphicsTests(unittest.TestCase):
             self.assertEqual(QPointF(120.0, 180.0), spawned[0].pos())
 
     def test_output_anchor_release_snaps_to_input_anchor_under_cursor(self) -> None:
-        template = NodeTemplate(
-            template_id="test_node",
-            title="Test Node",
-            accent="#ff5500",
-            default_size=(240.0, 160.0),
-            inputs=(PortSpec("input", "Input", "input", PortType.TEXT),),
-            outputs=(PortSpec("output", "Output", "output", PortType.TEXT),),
-            config={},
-            runtime={},
-            description="Synthetic test node.",
-        )
+        template = self._template()
 
         with mock.patch("core.jarvis.ui.matrix.graphics.get_node_template", return_value=template):
             scene = JarvisCanvasScene()
@@ -124,6 +118,38 @@ class GraphicsTests(unittest.TestCase):
             self.assertTrue(release_event.accepted)
             self.assertEqual(1, len(scene.iter_edge_items()))
             self.assertIs(scene.iter_edge_items()[0].target_anchor, target_anchor)
+
+    def test_background_release_cancels_preview_without_creating_edge(self) -> None:
+        template = self._template()
+
+        with mock.patch("core.jarvis.ui.matrix.graphics.get_node_template", return_value=template):
+            scene = JarvisCanvasScene()
+            source_node = scene.add_node("test_node", QPointF(0.0, 0.0))
+            source_anchor = next(port for port in source_node.iter_ports() if port.spec.direction == "output")
+            scene.begin_connection(source_anchor)
+            release_event = _FakeMouseReleaseEvent(QPointF(900.0, 900.0))
+
+            with mock.patch("PyQt6.QtWidgets.QGraphicsScene.mouseReleaseEvent", new=lambda self, event: None):
+                scene.mouseReleaseEvent(release_event)
+
+            self.assertEqual([], scene.iter_edge_items())
+            self.assertIsNone(scene._preview_edge)
+            self.assertIsNone(scene._preview_source_anchor)
+
+    def test_running_nodes_register_and_clear_pulse_state(self) -> None:
+        template = self._template()
+
+        with mock.patch("core.jarvis.ui.matrix.graphics.get_node_template", return_value=template):
+            scene = JarvisCanvasScene()
+            node = scene.add_node("test_node", QPointF(0.0, 0.0))
+            node.set_runtime_status("running", "Generating")
+
+            self.assertIn(node, list(JarvisNodeItem._pulse_nodes))
+            self.assertTrue(JarvisNodeItem._pulse_timer is not None and JarvisNodeItem._pulse_timer.isActive())
+
+            node.set_runtime_status("succeeded", "Done")
+
+            self.assertNotIn(node, list(JarvisNodeItem._pulse_nodes))
 
 
 if __name__ == "__main__":

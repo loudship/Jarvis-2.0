@@ -309,6 +309,18 @@ class CommandOrchestrator:
                 logger.exception("Pipeline blueprint submission fault: %s", exc)
                 return False, str(exc)
 
+        if normalized in {"/pipeline_cancel", "pipeline_cancel"}:
+            if isinstance(args, dict):
+                execution_id = str(args.get("execution_id") or "").strip() or None
+                reason = str(args.get("reason") or "cancelled").strip() or "cancelled"
+            else:
+                execution_id = str(args or "").strip() or None
+                reason = "cancelled"
+            cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
+            if cancelled:
+                return True, f"Pipeline cancellation requested for {execution_id or 'active execution'}."
+            return False, "No matching active execution to cancel."
+
         if normalized in {"/plugin_reload", "plugin_reload"}:
             count = int(plugins.load_all_plugins())
             return True, f"Plugin matrix synchronized ({count} modules)."
@@ -341,6 +353,7 @@ class CommandOrchestrator:
 command_orchestrator = CommandOrchestrator()
 
 __all__ = ["CommandOrchestrator", "command_orchestrator"]
+
 
 
 

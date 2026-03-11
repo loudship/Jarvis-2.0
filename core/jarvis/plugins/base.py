@@ -11,6 +11,7 @@ from core.jarvis.umb.umb_daemon import umb
 
 VALID_DIRECTIONS = frozenset({"input", "output"})
 VALID_PORT_TYPES = frozenset({"any", "command", "json", "text"})
+VALID_CONFIG_FIELD_TYPES = frozenset({"bool", "float", "int", "select", "text"})
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,69 @@ class PluginPortSpec:
         object.__setattr__(self, "label", label)
         object.__setattr__(self, "direction", direction)
         object.__setattr__(self, "port_type", port_type)
+
+
+@dataclass(frozen=True)
+class PluginConfigField:
+    field_id: str
+    label: str
+    field_type: str
+    default: Any = None
+    minimum: float | None = None
+    maximum: float | None = None
+    step: float | None = None
+    options: tuple[tuple[str, str], ...] = ()
+    placeholder: str = ""
+    help_text: str = ""
+
+    def __post_init__(self) -> None:
+        field_id = str(self.field_id or "").strip()
+        label = str(self.label or field_id).strip()
+        field_type = str(self.field_type or "").strip().lower()
+        if not field_id:
+            raise ValueError("Plugin config field_id is required.")
+        if field_type not in VALID_CONFIG_FIELD_TYPES:
+            raise ValueError(f"Unsupported config field type '{self.field_type}'.")
+        normalized_options: list[tuple[str, str]] = []
+        for option in self.options or ():
+            if isinstance(option, (tuple, list)) and len(option) == 2:
+                value, option_label = option
+            else:
+                value = option
+                option_label = option
+            normalized_options.append((str(value), str(option_label)))
+        object.__setattr__(self, "field_id", field_id)
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "field_type", field_type)
+        object.__setattr__(self, "options", tuple(normalized_options))
+
+    def normalized_default(self) -> Any:
+        value = self.default
+        if self.field_type == "bool":
+            return bool(value)
+        if self.field_type == "int":
+            return int(value if value is not None else 0)
+        if self.field_type == "float":
+            return float(value if value is not None else 0.0)
+        if self.field_type == "select":
+            if value in (None, "") and self.options:
+                return str(self.options[0][0])
+            return str(value or "")
+        return str(value or "")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "field_id": self.field_id,
+            "label": self.label,
+            "field_type": self.field_type,
+            "default": self.normalized_default(),
+            "minimum": self.minimum,
+            "maximum": self.maximum,
+            "step": self.step,
+            "options": [{"value": value, "label": label} for value, label in self.options],
+            "placeholder": self.placeholder,
+            "help_text": self.help_text,
+        }
 
 
 @dataclass
@@ -267,6 +331,7 @@ class BaseNodePlugin(ABC):
     input_ports: tuple[PluginPortSpec, ...] = ()
     output_ports: tuple[PluginPortSpec, ...] = ()
     default_config: dict[str, Any] = {}
+    config_fields: tuple[PluginConfigField, ...] = ()
 
     def validate(self) -> None:
         if not str(self.template_id or "").strip():
@@ -279,16 +344,67 @@ class BaseNodePlugin(ABC):
             raise ValueError(f"Plugin '{self.template_id}' has invalid default_size.")
         input_ids = [port.port_id for port in self.input_ports]
         output_ids = [port.port_id for port in self.output_ports]
+        field_ids = [config.field_id for config in self.config_fields]
         if len(input_ids) != len(set(input_ids)):
             raise ValueError(f"Plugin '{self.template_id}' has duplicate input port ids.")
         if len(output_ids) != len(set(output_ids)):
             raise ValueError(f"Plugin '{self.template_id}' has duplicate output port ids.")
+        if len(field_ids) != len(set(field_ids)):
+            raise ValueError(f"Plugin '{self.template_id}' has duplicate config field ids.")
         for port in self.input_ports:
             if port.direction != "input":
                 raise ValueError(f"Plugin '{self.template_id}' has a non-input input port.")
         for port in self.output_ports:
             if port.direction != "output":
                 raise ValueError(f"Plugin '{self.template_id}' has a non-output output port.")
+        for config in self.config_fields:
+            if config.field_type == "select" and not config.options:
+                raise ValueError(
+                    f"Plugin '{self.template_id}' select field '{config.field_id}' requires options."
+                )
+            try:
+                config.normalized_default()
+            except Exception as exc:
+                raise ValueError(
+                    f"Plugin '{self.template_id}' field '{config.field_id}' has invalid default: {exc}"
+                ) from exc
+
+    def resolved_default_config(self) -> dict[str, Any]:
+        return self.resolve_config(self.default_config or {})
+
+    def resolve_config(self, raw_config: Mapping[str, Any] | None) -> dict[str, Any]:
+        resolved = dict(raw_config or {})
+        for config in self.config_fields:
+            value = resolved.get(config.field_id, config.normalized_default())
+            try:
+                if config.field_type == "bool":
+                    value = bool(value)
+                elif config.field_type == "int":
+                    value = int(value if value is not None else config.normalized_default())
+                    if config.minimum is not None:
+                        value = max(int(config.minimum), value)
+                    if config.maximum is not None:
+                        value = min(int(config.maximum), value)
+                elif config.field_type == "float":
+                    value = float(value if value is not None else config.normalized_default())
+                    if config.minimum is not None:
+                        value = max(float(config.minimum), value)
+                    if config.maximum is not None:
+                        value = min(float(config.maximum), value)
+                elif config.field_type == "select":
+                    value = str(value if value is not None else config.normalized_default())
+                    options = {option_value for option_value, _ in config.options}
+                    if options and value not in options:
+                        value = str(config.normalized_default())
+                else:
+                    value = str(value if value is not None else config.normalized_default())
+            except Exception:
+                value = config.normalized_default()
+            resolved[config.field_id] = value
+        return resolved
+
+    def should_preload_model(self, context: PluginExecutionContext) -> bool:
+        return True
 
     def runtime_manifest(self) -> dict[str, Any]:
         return {
@@ -368,8 +484,12 @@ class BaseNodePlugin(ABC):
 
 __all__ = [
     "BaseNodePlugin",
+    "PluginConfigField",
     "PluginExecutionContext",
     "PluginExecutionResult",
     "PluginInputPointer",
     "PluginPortSpec",
 ]
+
+
+

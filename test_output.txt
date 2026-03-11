@@ -1,0 +1,45 @@
+[2026-03-11 09:28:10,857] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:11,447] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:11,447] [GLM-ARBITER] VectorEngine worker online. CCD1 lane pin=True
+[2026-03-11 09:28:11,459] [GLM-ARBITER] VectorEngine bootstrap complete. Loaded 70 lore vectors (engine=numpy).
+[2026-03-11 09:28:11,701] [GLM-ARBITER] Router: Failed to initialize llama_cpp model elysium_core: boom
+[2026-03-11 09:28:11,701] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+[2026-03-11 09:28:11,701] [GLM-ARBITER] Router: Unloaded Qwen3.5-35B-A3B-MoE from GPU.
+.[2026-03-11 09:28:11,702] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+.[2026-03-11 09:28:11,703] [GLM-ARBITER] Router: Lease denied for elysium_core.
+.[2026-03-11 09:28:11,704] [GLM-ARBITER] Router: Functional VRAM threshold would be exceeded for elysium_core (12144MB > 11400MB).
+.[2026-03-11 09:28:11,706] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+.[2026-03-11 09:28:11,707] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+[2026-03-11 09:28:11,707] [GLM-ARBITER] Router: Unloaded Qwen3.5-35B-A3B-MoE from GPU.
+[2026-03-11 09:28:11,707] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+.[2026-03-11 09:28:11,708] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+.[2026-03-11 09:28:11,709] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+...[2026-03-11 09:28:11,954] [GLM-ARBITER] Router: Qwen3.5-35B-A3B-MoE resident via llama-cpp on GPU.
+[2026-03-11 09:28:12,014] [GLM-ARBITER] Router: Shared VRAM pressure detected (shared=650MB, local=4200MB). KV cache trimmed.
+..[2026-03-11 09:28:12,077] [GLM-ARBITER] Pipeline execution exec-001 failed at node user_input_001: boom
+.....[2026-03-11 09:28:12,101] [GLM-ARBITER] UMB: Async Committer online. WAL Mode active.
+[2026-03-11 09:28:12,101] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+.[2026-03-11 09:28:13,128] [GLM-ARBITER] UMB: Async Committer online. WAL Mode active.
+[2026-03-11 09:28:13,128] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+.......................[2026-03-11 09:28:14,476] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+....[2026-03-11 09:28:14,516] [GLM-ARBITER] UMB: Async Committer online. WAL Mode active.
+[2026-03-11 09:28:14,516] [GLM-ARBITER] UMB lore services online for C:/Jarvis/workspace
+[2026-03-11 09:28:14,516] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+.[2026-03-11 09:28:14,528] [GLM-ARBITER] UMB: Async Committer online. WAL Mode active.
+[2026-03-11 09:28:14,528] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:14,532] [GLM-ARBITER] UMB sensory services online at 16000 Hz
+.[2026-03-11 09:28:14,540] [GLM-ARBITER] UMB: Async Committer online. WAL Mode active.
+[2026-03-11 09:28:14,540] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:14,540] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:14,540] [GLM-ARBITER] VectorEngine worker online. CCD1 lane pin=True
+[2026-03-11 09:28:14,540] [GLM-ARBITER] VectorEngine bootstrap complete. Loaded 0 lore vectors (engine=numpy).
+.[2026-03-11 09:28:15,557] [GLM-ARBITER] UMB: Async Committer online. WAL Mode active.
+[2026-03-11 09:28:15,557] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:15,557] [GLM-ARBITER] 9950X: Thread restricted to CCD1 Background Lane.
+[2026-03-11 09:28:15,557] [GLM-ARBITER] VectorEngine worker online. CCD1 lane pin=True
+[2026-03-11 09:28:15,557] [GLM-ARBITER] VectorEngine bootstrap complete. Loaded 0 lore vectors (engine=numpy).
+.
+----------------------------------------------------------------------
+Ran 49 tests in 4.881s
+
+OK

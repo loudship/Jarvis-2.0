@@ -29,6 +29,26 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(Qt.DockWidgetArea.BottomDockWidgetArea, window.dockWidgetArea(window.chat_dock))
         self.assertEqual("Omni-Agent Chat", window.chat_dock.windowTitle())
         self.assertIs(window.chat_dock.widget(), window.chat_dock_panel)
+        self.assertEqual("Stop Pipeline", window.stop_pipeline_button.text())
+        self.assertEqual("Stop Pipeline", window.canvas_page.stop_button.text())
+        self.assertFalse(window.stop_pipeline_button.isEnabled())
+        self.assertFalse(window.canvas_page.stop_button.isEnabled())
+        window.close()
+
+    def test_request_pipeline_cancel_logs_ui_command(self) -> None:
+        with mock.patch.object(JarvisMainWindow, "_init_workers", autospec=True, return_value=None), mock.patch(
+            "core.jarvis.ui.main_window.umb.log_event"
+        ) as log_event:
+            window = JarvisMainWindow()
+            window.current_execution_id = "exec-42"
+            window.request_pipeline_cancel()
+
+        log_event.assert_called_once()
+        event_type, payload = log_event.call_args.args
+        self.assertEqual("UI_COMMAND", event_type)
+        self.assertEqual("/pipeline_cancel", payload["cmd"])
+        self.assertEqual("exec-42", payload["args"]["execution_id"])
+        self.assertEqual("user_cancelled", payload["args"]["reason"])
         window.close()
 
 

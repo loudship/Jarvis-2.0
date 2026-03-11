@@ -28,6 +28,21 @@ class PointerEchoPlugin(BaseNodePlugin):
         return PluginExecutionResult(outputs=outputs, summary="Custom plugin complete.")
 
 
+class NoPreloadPlugin(BaseNodePlugin):
+    template_id = "no_preload"
+    title = "No Preload"
+    model_key = "elysium_core"
+    input_ports = (PluginPortSpec("prompt", "Prompt", "input", "text"),)
+    output_ports = (PluginPortSpec("result", "Result", "output", "text"),)
+
+    def should_preload_model(self, context: PluginExecutionContext) -> bool:
+        return False
+
+    def execute(self, context: PluginExecutionContext) -> PluginExecutionResult:
+        outputs = [context.write_artifact("result", "ok", "text", summary="No preload path.")]
+        return PluginExecutionResult(outputs=outputs, summary="No preload path.")
+
+
 class BinaryPointerReaderPlugin(BaseNodePlugin):
     template_id = "binary_reader"
     title = "Binary Reader"
@@ -87,6 +102,29 @@ class NodeWorkerPluginTests(unittest.TestCase):
             payload = json.loads((tmp_path / "cache" / "exec-1" / "node-1" / "result.json").read_text(encoding="utf-8"))
             self.assertEqual("json", manifest["payload_type"])
             self.assertEqual({"lazy_before_read": True, "payload": "hello from pointer"}, payload)
+
+    def test_node_worker_skips_eager_preload_for_plugins_that_opt_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            result_queue: queue.Queue = queue.Queue()
+            maybe_load = mock.Mock(return_value=True)
+
+            with mock.patch("core.jarvis.orchestrator.node_worker.get_node_plugin", return_value=NoPreloadPlugin()), mock.patch(
+                "core.jarvis.orchestrator.node_worker._maybe_load_model", maybe_load
+            ), mock.patch("core.jarvis.orchestrator.node_worker._cleanup_model", return_value=None):
+                run_node_process(
+                    result_queue,
+                    execution_id="exec-3",
+                    ui_session_id="ui-3",
+                    node_payload={"id": "node-3", "template_id": "no_preload", "config": {}},
+                    resolved_inputs=[],
+                    cache_root=str(tmp_path / "cache"),
+                )
+
+            result = result_queue.get_nowait()
+            self.assertTrue(result["success"])
+            maybe_load.assert_not_called()
+            self.assertFalse(result["metadata"]["model_loaded"])
 
     def test_pointer_contract_stays_file_backed_until_read(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
