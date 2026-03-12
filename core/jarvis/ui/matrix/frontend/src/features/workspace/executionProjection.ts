@@ -148,6 +148,36 @@ function entryNodeIds(nodes: ExecutionProjectionNode[], edges: ExecutionProjecti
   return entryIds.length ? entryIds : nodes.filter((node) => node.role !== 'trigger').slice(0, 1).map((node) => node.id)
 }
 
+function isProcessingStatus(status: string): boolean {
+  const normalized = String(status).trim().toLowerCase()
+  return normalized === 'running' || normalized === 'starting'
+}
+
+function activePipelineNodeIds(
+  execution: PipelineExecution,
+  nodeRuns: Record<string, PipelineNodeRun>,
+  workflowNodes: ExecutionProjectionNode[],
+): string[] {
+  const activeIds = new Set<string>()
+
+  if (execution.current_node_id && isProcessingStatus(execution.status)) {
+    activeIds.add(execution.current_node_id)
+  }
+
+  for (const nodeRun of Object.values(nodeRuns)) {
+    if (nodeRun.execution_id !== execution.execution_id || !isProcessingStatus(nodeRun.status)) {
+      continue
+    }
+    activeIds.add(nodeRun.node_id)
+  }
+
+  return workflowNodes.filter((node) => activeIds.has(node.id)).map((node) => node.id)
+}
+
+function activeSyntheticNodeIds(execution: SyntheticExecutionState): string[] {
+  return execution.nodeOrder.filter((nodeId) => isProcessingStatus(execution.nodeStates[nodeId]?.status ?? ''))
+}
+
 function buildPipelineProjection(
   execution: PipelineExecution,
   nodeRuns: Record<string, PipelineNodeRun>,
@@ -211,6 +241,7 @@ function buildPipelineProjection(
     entryNodeIds: entryNodeIds(nodes, edges),
     nodeIds: nodes.map((node) => node.id),
     edgeIds: edges.map((edge) => edge.id),
+    activeNodeIds: activePipelineNodeIds(execution, nodeRuns, workflowNodes),
     nodes,
     edges,
     isSingleNode: workflowNodes.length <= 1,
@@ -251,6 +282,7 @@ function buildSyntheticProjection(execution: SyntheticExecutionState, topologyRe
     entryNodeIds: entryNodeIds(nodes, edges),
     nodeIds: nodes.map((node) => node.id),
     edgeIds: edges.map((edge) => edge.id),
+    activeNodeIds: activeSyntheticNodeIds(execution),
     nodes,
     edges,
     isSingleNode: nodes.filter((node) => node.role !== 'trigger').length <= 1,
@@ -296,6 +328,7 @@ function nodeSize(node: ExecutionProjectionNode): { width: number; height: numbe
 export function buildLayoutJobs(
   projections: Record<string, ExecutionProjection>,
   previousLayouts: Record<string, Record<string, { x: number; y: number }>>,
+  sizeOverrides: Record<string, Record<string, { width: number; height: number }>>,
 ): LayoutJob[] {
   return Object.values(projections)
     .sort((left, right) => right.updatedAt - left.updatedAt)
@@ -310,7 +343,7 @@ export function buildLayoutJobs(
       nodes: projection.nodes.map((node) => ({
         id: node.id,
         role: node.role,
-        ...nodeSize(node),
+        ...(sizeOverrides[projection.projectionId]?.[node.id] ?? nodeSize(node)),
       })),
       edges: projection.edges.map((edge) => ({
         id: edge.id,

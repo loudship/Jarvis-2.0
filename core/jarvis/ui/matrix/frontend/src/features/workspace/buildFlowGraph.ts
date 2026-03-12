@@ -8,6 +8,8 @@ type FlowGraph = {
   edges: Edge[]
 }
 
+type NodeSizeLookup = Record<string, Record<string, { width: number; height: number }>>
+
 const LANE_ORDER: LaneKey[] = [
   'creative_development',
   'writing_lore',
@@ -63,6 +65,7 @@ export function buildFallbackLayout(jobs: LayoutJob[], laneOrder: LaneKey[] = de
 export function buildFlowGraph(
   projections: Record<string, ExecutionProjection>,
   layoutResults: LayoutResult[],
+  sizeOverrides: NodeSizeLookup = {},
 ): FlowGraph {
   const positionLookup = new Map(layoutResults.map((result) => [result.projectionId, result.positions]))
   const nodes: Node<ExecutionNodeData>[] = []
@@ -75,12 +78,22 @@ export function buildFlowGraph(
     }
     const positions = positionLookup.get(projection.projectionId) ?? {}
     for (const node of projection.nodes) {
+      const size = sizeOverrides[projection.projectionId]?.[node.id]
       nodes.push({
         id: `${projection.projectionId}:${node.id}`,
         type: 'executionNode',
         position: positions[node.id] ?? { x: 120, y: 120 },
-        draggable: false,
+        draggable: true,
+        dragHandle: '.node-drag-handle',
         selectable: true,
+        width: size?.width,
+        height: size?.height,
+        style: size
+          ? {
+              width: size.width,
+              height: size.height,
+            }
+          : undefined,
         data: {
           executionId: projection.executionId,
           nodeId: node.id,
@@ -94,7 +107,7 @@ export function buildFlowGraph(
       })
     }
     for (const edge of projection.edges) {
-      const isActive = ['running', 'starting'].includes(String(projection.status).toLowerCase())
+      const isActive = projection.activeNodeIds.includes(edge.source) || projection.activeNodeIds.includes(edge.target)
       edges.push({
         id: `${projection.projectionId}:${edge.id}`,
         source: `${projection.projectionId}:${edge.source}`,
@@ -103,7 +116,7 @@ export function buildFlowGraph(
         targetHandle: edge.targetHandle,
         animated: isActive,
         className: isActive
-          ? 'stroke-violet-400/70 stroke-[1.7px] drop-shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+          ? 'stroke-cyan-300/70 stroke-[1.9px] drop-shadow-[0_0_16px_rgba(34,211,238,0.42)]'
           : 'stroke-cyan-300/42 stroke-[1.4px]',
       })
     }

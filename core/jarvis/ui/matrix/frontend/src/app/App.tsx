@@ -1,8 +1,7 @@
+import { useRef } from 'react'
+
 import { WorkspaceCanvas } from '../features/workspace/WorkspaceCanvas'
-import { NodeInspector } from '../features/workspace/NodeInspector'
-import { ExecutionNarrativePanel } from '../features/dashboard/ExecutionNarrativePanel'
-import { SwarmPulsePanel } from '../features/dashboard/SwarmPulsePanel'
-import { TelemetryDock } from '../features/overlay/TelemetryDock'
+import { HudLayer } from '../features/overlay/HudLayer'
 import { useUmbStream } from '../hooks/useUmbStream'
 import { useTransportStore } from '../store/matrixStore'
 
@@ -18,6 +17,7 @@ function describeConnection(state: string): string {
 
 export function App() {
   useUmbStream()
+  const workspaceRef = useRef<HTMLDivElement | null>(null)
 
   const connectionState = useTransportStore((state) => state.connectionState)
   const bufferedEventCount = useTransportStore((state) => state.bufferedEventCount)
@@ -46,19 +46,9 @@ export function App() {
               </div>
             </header>
 
-            <div className="relative min-h-0 flex-1">
+            <div ref={workspaceRef} className="relative min-h-0 flex-1">
               <WorkspaceCanvas />
-              <NodeInspector />
-              <TelemetryDock />
-
-              <div className="pointer-events-none absolute inset-x-4 bottom-4 z-20 grid gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
-                <div className="pointer-events-auto">
-                  <ExecutionNarrativePanel />
-                </div>
-                <div className="pointer-events-auto">
-                  <SwarmPulsePanel />
-                </div>
-              </div>
+              <HudLayer workspaceRef={workspaceRef} />
             </div>
           </div>
         </section>

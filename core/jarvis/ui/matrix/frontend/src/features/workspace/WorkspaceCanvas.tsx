@@ -4,7 +4,7 @@ import { ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import { executionNodeTypes } from './ExecutionNode'
 import { CanvasBackdrop } from './CanvasBackdrop'
 import { useCanvasLayout } from './useCanvasLayout'
-import { selectActiveProjection, useCanvasStore } from '../../store/matrixStore'
+import { selectActiveProjection, useCanvasStore, useHudStore } from '../../store/matrixStore'
 
 function CanvasToolbar() {
   const { fitView, zoomIn, zoomOut } = useReactFlow()
@@ -39,11 +39,15 @@ function WorkspaceCanvasInner() {
   const selectProjection = useCanvasStore((state) => state.selectProjection)
   const selectNode = useCanvasStore((state) => state.selectNode)
   const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
+  const applyViewportNodeChanges = useCanvasStore((state) => state.applyViewportNodeChanges)
   const nodes = useCanvasStore((state) => state.viewportNodes)
   const edges = useCanvasStore((state) => state.viewportEdges)
   const layoutRevision = useCanvasStore((state) => state.layoutRevision)
   const layoutMode = useCanvasStore((state) => state.layoutMode)
   const layoutStatus = useCanvasStore((state) => state.layoutStatus)
+  const bringHudToFront = useHudStore((state) => state.bringToFront)
+  const setHudOpen = useHudStore((state) => state.setOpen)
+  const setHudMinimized = useHudStore((state) => state.setMinimized)
   const { fitView } = useReactFlow()
   const fitCanvasToView = useEffectEvent(() => {
     fitView({ duration: 420, maxZoom: 1.08, padding: 0.22 })
@@ -100,14 +104,19 @@ function WorkspaceCanvasInner() {
         nodes={nodes}
         edges={edges}
         fitView
+        nodesDraggable
         minZoom={0.18}
         maxZoom={1.75}
         nodeTypes={executionNodeTypes}
+        onNodesChange={applyViewportNodeChanges}
         onNodeClick={(_event, node) => {
           const executionId = String(node.data?.executionId ?? '')
           const nodeId = String(node.data?.nodeId ?? '')
           if (executionId) {
             selectNode(executionId, nodeId || String(node.id))
+            setHudOpen('inspector', true)
+            setHudMinimized('inspector', false)
+            bringHudToFront('inspector')
           }
         }}
       />

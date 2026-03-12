@@ -226,6 +226,7 @@ export interface ExecutionProjection {
   entryNodeIds: string[]
   nodeIds: string[]
   edgeIds: string[]
+  activeNodeIds: string[]
   nodes: ExecutionProjectionNode[]
   edges: ExecutionProjectionEdge[]
   isSingleNode: boolean

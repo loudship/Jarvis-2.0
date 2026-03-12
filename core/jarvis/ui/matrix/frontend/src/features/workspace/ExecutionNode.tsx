@@ -1,4 +1,4 @@
-import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
+import { Handle, NodeResizer, Position, type Node, type NodeProps } from '@xyflow/react'
 
 import { selectExecutionNodeRuntime, useCanvasStore, useExecutionStore } from '../../store/matrixStore'
 import type { CanvasNodeRole, LaneKey, PipelinePort } from '../../types/bridge'
@@ -65,7 +65,7 @@ function PortColumn({
             <div
               key={`${label}:${port.id}`}
               className={[
-                'truncate rounded-xl border border-cyan-300/10 bg-slate-950/75 px-2.5 py-1.5 text-[0.68rem] uppercase tracking-[0.16em] text-cyan-100/74',
+                'overflow-hidden break-words rounded-xl border border-cyan-300/10 bg-slate-950/75 px-2.5 py-1.5 text-[0.68rem] uppercase tracking-[0.16em] text-cyan-100/74',
                 align === 'right' ? 'text-right' : '',
               ].join(' ')}
             >
@@ -86,17 +86,30 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
   const runtime = useExecutionStore(selectExecutionNodeRuntime(data.executionId, data.nodeId))
   const isExecutionSelected = useCanvasStore((state) => state.selectedProjectionId === data.executionId)
   const viewModel = buildExecutionNodeViewModel(data, runtime, isExecutionSelected, selected)
+  const minimumSize =
+    data.kind === 'trigger'
+      ? { minWidth: 220, minHeight: 132 }
+      : data.kind === 'boot_step'
+        ? { minWidth: 244, minHeight: 156 }
+        : { minWidth: 304, minHeight: 196 }
 
   return (
     <div className={viewModel.frameClassName}>
+      <NodeResizer
+        isVisible={selected}
+        minWidth={minimumSize.minWidth}
+        minHeight={minimumSize.minHeight}
+        lineClassName="node-resizer-line"
+        handleClassName="node-resizer-handle"
+      />
       <div className={`pointer-events-none absolute inset-x-0 top-0 h-24 opacity-90 ${viewModel.headerGlowClassName}`} />
       <div className="pointer-events-none absolute inset-x-4 top-0 h-px bg-cyan-100/18" />
 
       <PortRail ports={viewModel.inputs} side="left" />
       <PortRail ports={viewModel.outputs} side="right" />
 
-      <div className="relative">
-        <div className="mb-4 flex items-start justify-between gap-3">
+      <div className="relative flex h-full flex-col">
+        <div className="node-drag-handle mb-4 flex items-start justify-between gap-3">
           <div>
             <div className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-300/72">{viewModel.eyebrow}</div>
             <div className="mt-1 text-base font-semibold tracking-[0.03em] text-cyan-50">{viewModel.title}</div>
@@ -109,7 +122,9 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
           <div className="mt-2 text-[0.62rem] uppercase tracking-[0.24em] text-cyan-300/58">{viewModel.laneLabel}</div>
         </div>
 
-        <div className={`mt-4 min-h-12 text-sm leading-6 ${viewModel.bodyToneClassName}`}>{viewModel.summary}</div>
+        <div className={`mt-4 min-h-12 overflow-hidden break-words text-sm leading-6 transition-[max-height,color] duration-300 ${viewModel.bodyToneClassName}`}>
+          {viewModel.summary}
+        </div>
 
         {viewModel.showPorts ? (
           <div className="mt-4 grid grid-cols-2 gap-3">

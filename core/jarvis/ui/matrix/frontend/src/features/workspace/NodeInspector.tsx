@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type RefObject } from 'react'
 
 import { selectNodeInspectorContext, useCanvasStore, useExecutionStore, useTransportStore } from '../../store/matrixStore'
 import { coerceObject } from '../../store/normalizers'
@@ -10,6 +10,7 @@ import type {
   ManualTriggerCommand,
   PauseExecutionCommand,
 } from '../../types/bridge'
+import { HudWindow } from '../overlay/HudWindow'
 
 const LORE_PROMPT_TEMPLATE =
   'Traverse the "Synthetic Sunrise" manuscript nodes and flag any lore contradictions in the UMB journal. Focus app: {exe_name}. Window: {window_title}.'
@@ -44,10 +45,13 @@ function enqueueTransportCommand(enqueue: (payload: BridgeCommand) => void, payl
   enqueue({ ...payload, command_id: createCommandId() } as BridgeCommand)
 }
 
-export function NodeInspector() {
+type NodeInspectorProps = {
+  workspaceRef: RefObject<HTMLDivElement | null>
+}
+
+export function NodeInspector({ workspaceRef }: NodeInspectorProps) {
   const selectedNode = useCanvasStore((state) => state.selectedNode)
   const projections = useCanvasStore((state) => state.projections)
-  const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
   const enqueueCommand = useTransportStore((state) => state.enqueueCommand)
   const selector = useMemo(
     () =>
@@ -79,34 +83,23 @@ export function NodeInspector() {
     `${result.output_port_id} -> ${result.file_path || result.summary || result.payload_type}`,
     ...asLines(result.metadata).slice(0, 1),
   ])
-  const open = Boolean(selectedNode && projection && state)
+  const hasSelection = Boolean(selectedNode && projection && state)
+  const windowTitle = projection?.title ?? 'No node selected'
+  const windowSubtitle = hasSelection
+    ? `${projectionNode?.title ?? selectedNode?.nodeId} | ${String(state?.nodeRuntime.status || projection?.status || 'idle')}`
+    : 'Select any node on the canvas to inspect its live payloads, results, and controls.'
 
   return (
-    <aside
-      className={[
-        'pointer-events-auto absolute bottom-28 right-4 top-20 z-30 w-[23rem] rounded-[1.55rem] border border-cyan-300/12 bg-[linear-gradient(180deg,rgba(3,7,18,0.96),rgba(2,10,16,0.94))] p-4 backdrop-blur-2xl transition duration-300',
-        open ? 'translate-x-0 opacity-100' : 'translate-x-[120%] opacity-0',
-      ].join(' ')}
+    <HudWindow
+      panelId="inspector"
+      workspaceRef={workspaceRef}
+      eyebrow="Node Inspector"
+      title={windowTitle}
+      subtitle={windowSubtitle}
+      bodyClassName="p-4"
     >
-      {open && projection && state ? (
-        <div className="flex h-full flex-col gap-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="font-mono text-[0.62rem] uppercase tracking-[0.32em] text-cyan-300/68">Node Inspector</div>
-              <div className="mt-2 text-sm font-semibold text-cyan-50">{projection.title}</div>
-              <div className="mt-1 text-[0.72rem] uppercase tracking-[0.16em] text-cyan-100/62">
-                {projectionNode?.title ?? selectedNode?.nodeId} | {String(state.nodeRuntime.status || projection.status)}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={clearSelectedNode}
-              className="rounded-full border border-cyan-300/12 bg-black/35 px-3 py-1.5 font-mono text-[0.62rem] uppercase tracking-[0.22em] text-cyan-200/72 transition hover:border-cyan-300/28 hover:bg-cyan-400/8"
-            >
-              Close
-            </button>
-          </div>
-
+      {hasSelection && projection && state ? (
+        <div className="flex min-h-full flex-col gap-4">
           <section className="rounded-[1.15rem] border border-cyan-300/10 bg-black/45 p-3">
             <div className="font-mono text-[0.6rem] uppercase tracking-[0.28em] text-cyan-300/66">Execution</div>
             <div className="mt-2 space-y-1 text-sm text-cyan-100/78">
@@ -116,13 +109,13 @@ export function NodeInspector() {
             </div>
           </section>
 
-          <section className="min-h-0 rounded-[1.15rem] border border-cyan-300/10 bg-black/45 p-3">
+          <section className="rounded-[1.15rem] border border-cyan-300/10 bg-black/45 p-3">
             <div className="font-mono text-[0.6rem] uppercase tracking-[0.28em] text-cyan-300/66">Deep State</div>
-            <div className="mt-3 max-h-52 space-y-3 overflow-auto pr-1 text-sm leading-6 text-cyan-100/76">
+            <div className="hud-scrollbar mt-3 max-h-52 space-y-3 overflow-auto pr-1 text-sm leading-6 text-cyan-100/76">
               {promptText ? (
                 <div>
                   <div className="font-mono text-[0.62rem] uppercase tracking-[0.22em] text-violet-200/70">Synthetic Sunrise Prompt</div>
-                  <pre className="mt-2 whitespace-pre-wrap rounded-2xl border border-violet-300/14 bg-slate-950/70 px-3 py-2 font-mono text-[0.72rem] text-violet-50/84">
+                  <pre className="mt-2 overflow-hidden break-words whitespace-pre-wrap rounded-2xl border border-violet-300/14 bg-slate-950/70 px-3 py-2 font-mono text-[0.72rem] text-violet-50/84">
                     {promptText}
                   </pre>
                   <div className="mt-2 font-mono text-[0.58rem] uppercase tracking-[0.18em] text-violet-200/62">
@@ -132,19 +125,19 @@ export function NodeInspector() {
               ) : null}
               <div>
                 <div className="font-mono text-[0.62rem] uppercase tracking-[0.22em] text-cyan-300/66">Trigger Payload</div>
-                <pre className="mt-2 whitespace-pre-wrap rounded-2xl border border-cyan-300/10 bg-slate-950/70 px-3 py-2 font-mono text-[0.72rem] text-cyan-100/76">
+                <pre className="mt-2 overflow-hidden break-words whitespace-pre-wrap rounded-2xl border border-cyan-300/10 bg-slate-950/70 px-3 py-2 font-mono text-[0.72rem] text-cyan-100/76">
                   {JSON.stringify(state.triggerPayload, null, 2)}
                 </pre>
               </div>
             </div>
           </section>
 
-          <section className="min-h-0 flex-1 rounded-[1.15rem] border border-cyan-300/10 bg-black/45 p-3">
+          <section className="flex min-h-0 flex-1 flex-col rounded-[1.15rem] border border-cyan-300/10 bg-black/45 p-3">
             <div className="font-mono text-[0.6rem] uppercase tracking-[0.28em] text-cyan-300/66">Artifacts / Results</div>
-            <div className="mt-3 max-h-full space-y-2 overflow-auto pr-1 text-[0.75rem] leading-5 text-cyan-100/74">
+            <div className="hud-scrollbar mt-3 max-h-full flex-1 space-y-2 overflow-auto pr-1 text-[0.75rem] leading-5 text-cyan-100/74">
               {manifestLines.concat(resultLines).length ? (
                 manifestLines.concat(resultLines).map((line, index) => (
-                  <div key={`${line}:${index}`} className="rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2">
+                  <div key={`${line}:${index}`} className="overflow-hidden break-words rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2">
                     {line}
                   </div>
                 ))
@@ -206,6 +199,13 @@ export function NodeInspector() {
           </div>
         </div>
       ) : null}
-    </aside>
+      {!hasSelection ? (
+        <div className="flex min-h-full items-center justify-center">
+          <div className="max-w-sm rounded-[1.2rem] border border-cyan-300/12 bg-black/40 px-4 py-5 text-center text-sm leading-6 text-cyan-100/72">
+            Select a node on the canvas to inspect trigger payloads, manifests, and live execution controls.
+          </div>
+        </div>
+      ) : null}
+    </HudWindow>
   )
 }
