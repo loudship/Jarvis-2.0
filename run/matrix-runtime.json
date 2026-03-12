@@ -5,11 +5,48 @@
   "http_url": "http://127.0.0.1:8000",
   "runtime_pid": 27188,
   "status": "online",
-  "timestamp": 1773346765.3672109,
+  "timestamp": 1773348944.9991658,
   "worker_pool": {
-    "workers": []
+    "workers": [
+      {
+        "active_request_id": "",
+        "last_event_at": 1773348668.728213,
+        "pid": 35684,
+        "started_at": 1773348665.873986,
+        "state": "idle",
+        "worker_id": "warm-worker-0",
+        "worker_index": 0
+      },
+      {
+        "active_request_id": "",
+        "last_event_at": 1773348666.301192,
+        "pid": 24064,
+        "started_at": 1773348665.8779993,
+        "state": "idle",
+        "worker_id": "warm-worker-1",
+        "worker_index": 1
+      },
+      {
+        "active_request_id": "",
+        "last_event_at": 1773348666.3057227,
+        "pid": 35652,
+        "started_at": 1773348665.8801792,
+        "state": "idle",
+        "worker_id": "warm-worker-2",
+        "worker_index": 2
+      },
+      {
+        "active_request_id": "",
+        "last_event_at": 1773348667.387755,
+        "pid": 27884,
+        "started_at": 1773348665.883211,
+        "state": "idle",
+        "worker_id": "warm-worker-3",
+        "worker_index": 3
+      }
+    ]
   },
-  "worker_pool_started": false,
+  "worker_pool_started": true,
   "workspace_root": "C:\\Jarvis",
   "ws_url": "ws://127.0.0.1:8765"
 }

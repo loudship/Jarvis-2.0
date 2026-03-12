@@ -1,0 +1,10 @@
+{
+  "output_port_id": "notes",
+  "payload_type": "text",
+  "file_path": "C:/Jarvis/cache/dag_workers/anticipatory-lore_consistency_check-17afa89119a648c890e7d1ce3be087d8/lore_consistency_scan/notes.txt",
+  "summary": "Critic generated heuristic review notes.",
+  "metadata": {
+    "kind": "notes"
+  },
+  "timestamp": 1773348666.3079355
+}

@@ -1,0 +1,11 @@
+{
+  "output_port_id": "draft_1",
+  "payload_type": "text",
+  "file_path": "C:/Jarvis/cache/dag_workers/anticipatory-lore_consistency_check-17afa89119a648c890e7d1ce3be087d8/lore_consistency_scan_trigger/draft_1.txt",
+  "summary": "Anticipatory input for draft.",
+  "metadata": {
+    "kind": "anticipatory_input",
+    "target_port_id": "draft"
+  },
+  "timestamp": 1773348665.3883107
+}
