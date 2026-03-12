@@ -75,6 +75,8 @@ export interface PipelineNodeRun {
   summary: string
   error: string
   output_manifest?: JsonValue
+  output?: JsonValue
+  runtime?: JsonValue
   started_at?: number | null
   finished_at?: number | null
   updated_at?: number | null

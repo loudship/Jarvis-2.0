@@ -97,6 +97,10 @@ class MatrixUmbWebSocketBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("draft_node", bootstrap["payload"]["pipeline_node_runs"][0]["node_id"])
             self.assertEqual("AGENT_STATE_CHANGE", bootstrap["payload"]["system_events"][-1]["event_type"])
             self.assertTrue(bootstrap["payload"]["journal_events"])
+            self.assertIn(
+                "system_diagnostic",
+                {target["rule_id"] for target in bootstrap["payload"].get("available_rule_targets", [])},
+            )
 
             self.daemon.append_journal_event(
                 stream="pipeline",

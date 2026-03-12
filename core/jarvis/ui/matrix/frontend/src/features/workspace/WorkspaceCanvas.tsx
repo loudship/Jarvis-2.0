@@ -1,30 +1,32 @@
-import { useEffect, useEffectEvent, useMemo, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef } from 'react'
 import { ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react'
 
 import { executionNodeTypes } from './ExecutionNode'
 import { CanvasBackdrop } from './CanvasBackdrop'
 import { useCanvasLayout } from './useCanvasLayout'
-import { selectActiveProjection, useCanvasStore, useHudStore } from '../../store/matrixStore'
+import { useCanvasStore, useHudStore } from '../../store/matrixStore'
 
 function CanvasToolbar() {
   const { fitView, zoomIn, zoomOut } = useReactFlow()
 
   return (
-    <div className="absolute bottom-5 right-5 z-20 flex items-center gap-2">
-      {[
-        { label: '-', onClick: () => zoomOut({ duration: 180 }) },
-        { label: '+', onClick: () => zoomIn({ duration: 180 }) },
-        { label: 'Fit', onClick: () => fitView({ duration: 320, maxZoom: 1.08, padding: 0.22 }) },
-      ].map((button) => (
-        <button
-          key={button.label}
-          type="button"
-          onClick={button.onClick}
-          className="rounded-2xl border border-cyan-300/14 bg-slate-950/78 px-3 py-2 font-mono text-[0.68rem] uppercase tracking-[0.28em] text-cyan-100/76 backdrop-blur-xl transition hover:border-cyan-300/35 hover:bg-cyan-400/8"
-        >
-          {button.label}
-        </button>
-      ))}
+    <div className="pointer-events-none absolute bottom-5 right-5 z-20 lg:bottom-6 lg:right-6">
+      <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-cyan-500/18 bg-black/36 px-2 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.34)] backdrop-blur-md">
+        {[
+          { label: '-', onClick: () => zoomOut({ duration: 180 }) },
+          { label: '+', onClick: () => zoomIn({ duration: 180 }) },
+          { label: 'Fit', onClick: () => fitView({ duration: 320, maxZoom: 1.08, padding: 0.22 }) },
+        ].map((button) => (
+          <button
+            key={button.label}
+            type="button"
+            onClick={button.onClick}
+            className="rounded-full border border-cyan-300/12 bg-slate-950/70 px-3 py-2 font-mono text-[0.68rem] uppercase tracking-[0.28em] text-cyan-100/76 backdrop-blur-xl transition hover:border-cyan-300/35 hover:bg-cyan-400/8"
+          >
+            {button.label}
+          </button>
+        ))}
+      </div>
     </div>
   )
 }
@@ -36,20 +38,12 @@ function WorkspaceCanvasInner() {
   const resizeDebounceRef = useRef<number | null>(null)
   const lastContainerSizeRef = useRef({ width: 0, height: 0 })
 
-  const activeProjection = useCanvasStore(selectActiveProjection)
-  const projections = useCanvasStore((state) => state.projections)
-  const orderedProjectionIds = useCanvasStore((state) => state.orderedProjectionIds)
-  const selectedProjectionId = useCanvasStore((state) => state.selectedProjectionId)
-  const selectProjection = useCanvasStore((state) => state.selectProjection)
   const selectNode = useCanvasStore((state) => state.selectNode)
-  const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
   const applyViewportNodeChanges = useCanvasStore((state) => state.applyViewportNodeChanges)
   const connectViewportNodes = useCanvasStore((state) => state.connectViewportNodes)
   const nodes = useCanvasStore((state) => state.viewportNodes)
   const edges = useCanvasStore((state) => state.viewportEdges)
   const layoutRevision = useCanvasStore((state) => state.layoutRevision)
-  const layoutMode = useCanvasStore((state) => state.layoutMode)
-  const layoutStatus = useCanvasStore((state) => state.layoutStatus)
   const bringHudToFront = useHudStore((state) => state.bringToFront)
   const setHudOpen = useHudStore((state) => state.setOpen)
   const setHudMinimized = useHudStore((state) => state.setMinimized)
@@ -57,11 +51,6 @@ function WorkspaceCanvasInner() {
   const fitCanvasToView = useEffectEvent((duration = 420) => {
     fitView({ duration, maxZoom: 1.08, padding: 0.22 })
   })
-
-  const executionOptions = useMemo(
-    () => orderedProjectionIds.map((projectionId) => projections[projectionId]).filter(Boolean),
-    [orderedProjectionIds, projections],
-  )
 
   useEffect(() => {
     if (!nodes.length) {
@@ -139,36 +128,8 @@ function WorkspaceCanvasInner() {
   }, [nodes.length])
 
   return (
-    <div ref={containerRef} className="relative h-full overflow-hidden rounded-[1.75rem] border border-cyan-300/10 bg-black/70">
+    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-black">
       <CanvasBackdrop />
-
-      <div className="absolute left-5 top-5 z-20 flex max-w-[calc(100%-8rem)] flex-wrap items-center gap-3">
-        <div className="rounded-[1.25rem] border border-cyan-300/14 bg-slate-950/76 px-4 py-3 backdrop-blur-xl">
-          <div className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-300/72">Interactive Canvas</div>
-          <div className="mt-1 text-sm text-cyan-50/80">
-            {activeProjection ? `${activeProjection.status} | ${activeProjection.family} | ${layoutMode}` : `Awaiting live pipeline activity | ${layoutStatus}`}
-          </div>
-        </div>
-
-        <label className="flex items-center gap-3 rounded-[1.25rem] border border-cyan-300/14 bg-slate-950/76 px-4 py-3 text-sm text-cyan-100/82 backdrop-blur-xl">
-          <span className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-300/72">Execution</span>
-          <select
-            value={selectedProjectionId}
-            onChange={(event) => {
-              selectProjection(event.target.value)
-              clearSelectedNode()
-            }}
-            className="rounded-xl border border-cyan-300/12 bg-black/60 px-3 py-2 text-sm text-cyan-50 outline-none transition hover:border-cyan-300/24"
-          >
-            <option value="">Latest active execution</option>
-            {executionOptions.map((projection) => (
-              <option key={projection.projectionId} value={projection.projectionId}>
-                {projection.title} | {projection.status}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
 
       <ReactFlow
         nodes={nodes}

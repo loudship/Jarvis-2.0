@@ -41,9 +41,16 @@ export function normalizeExecution(item: PipelineExecution): PipelineExecution {
 }
 
 export function normalizeNodeRun(item: PipelineNodeRun): PipelineNodeRun {
+  const rawItem = item as PipelineNodeRun & {
+    output?: JsonValue | string
+    runtime?: JsonValue | string
+  }
+
   return {
     ...item,
     output_manifest: parseJsonValue(item.output_manifest as JsonValue | string | undefined),
+    output: rawItem.output === undefined ? undefined : parseJsonValue(rawItem.output),
+    runtime: rawItem.runtime === undefined ? undefined : parseJsonValue(rawItem.runtime),
   }
 }
 

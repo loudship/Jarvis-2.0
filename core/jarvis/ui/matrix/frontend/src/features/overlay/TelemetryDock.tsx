@@ -382,7 +382,7 @@ export function TelemetryDock({ workspaceRef }: TelemetryDockProps) {
   return (
     <>
       {!isCompactMode ? (
-        <aside className="pointer-events-none absolute right-4 top-4 z-30 flex w-[22rem] flex-col items-end gap-3">
+        <aside className="pointer-events-none absolute right-4 top-[5.75rem] z-30 flex w-[22rem] flex-col items-end gap-3 lg:right-6 lg:top-24">
           <TelemetryQuickPills className="pointer-events-auto justify-end" />
         </aside>
       ) : null}

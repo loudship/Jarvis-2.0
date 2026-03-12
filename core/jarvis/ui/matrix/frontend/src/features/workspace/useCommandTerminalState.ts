@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { buildBlueprintSubmissionCommand, buildRuleTriggerCommand } from './dispatchExecution'
 import { selectActiveProjection, useCanvasStore, useExecutionStore, useTransportStore } from '../../store/matrixStore'
 import type { BridgeRuleTarget } from '../../types/bridge'
+import type { ExecutionProjection } from '../../types/bridge'
 
 const EMPTY_NODE_OVERRIDES: Record<string, { x: number; y: number }> = {}
 const EMPTY_SIZE_OVERRIDES: Record<string, { width: number; height: number }> = {}
@@ -38,6 +39,10 @@ function describeProjection(projectionLabel: string, status: string): string {
   return `${projectionLabel} | ${status || 'idle'}`
 }
 
+function describeProjectionFamily(projection: ExecutionProjection): string {
+  return `${projection.title} | ${projection.status} | ${projection.family}`
+}
+
 export function useCommandTerminalState() {
   const prompt = useTransportStore((state) => state.commandTerminal.prompt)
   const selectedTargetId = useTransportStore((state) => state.commandTerminal.selectedTargetId)
@@ -54,6 +59,8 @@ export function useCommandTerminalState() {
   const clearTerminalError = useTransportStore((state) => state.clearTerminalError)
 
   const activeProjection = useCanvasStore(selectActiveProjection)
+  const projections = useCanvasStore((state) => state.projections)
+  const orderedProjectionIds = useCanvasStore((state) => state.orderedProjectionIds)
   const selectedProjectionId = useCanvasStore((state) => state.selectedProjectionId)
   const nodePositionOverrides = useCanvasStore(
     (state) => state.nodePositionOverrides[selectedProjectionId] ?? EMPTY_NODE_OVERRIDES,
@@ -68,6 +75,23 @@ export function useCommandTerminalState() {
   const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
   const execution = useExecutionStore((state) =>
     activeProjection?.executionId ? state.pipelineExecutions[activeProjection.executionId] : undefined,
+  )
+
+  const projectionOptions = useMemo(
+    () => orderedProjectionIds.map((projectionId) => projections[projectionId]).filter(Boolean),
+    [orderedProjectionIds, projections],
+  )
+
+  const resolvedSelectedProjectionId = useMemo(() => {
+    if (selectedProjectionId && projections[selectedProjectionId]) {
+      return selectedProjectionId
+    }
+    return projectionOptions[0]?.projectionId ?? ''
+  }, [projectionOptions, projections, selectedProjectionId])
+
+  const selectedProjection = useMemo(
+    () => projectionOptions.find((projection) => projection.projectionId === resolvedSelectedProjectionId) ?? projectionOptions[0],
+    [projectionOptions, resolvedSelectedProjectionId],
   )
 
   const options = useMemo<CommandTargetOption[]>(() => {
@@ -171,8 +195,11 @@ export function useCommandTerminalState() {
     prompt,
     dispatchState,
     options,
+    projectionOptions,
     selectedOption,
+    selectedProjection,
     resolvedSelectedTargetId,
+    resolvedSelectedProjectionId,
     statusText,
     statusTone,
     isExecuteDisabled: dispatchState === 'deploying' || Boolean(disabledReason),
@@ -184,6 +211,12 @@ export function useCommandTerminalState() {
       setCommandTargetId(nextTargetId)
       clearTerminalError()
     },
+    setProjectionId: (nextProjectionId: string) => {
+      selectProjection(nextProjectionId)
+      clearSelectedNode()
+      clearTerminalError()
+    },
+    selectedProjectionLabel: selectedProjection ? describeProjectionFamily(selectedProjection) : 'Awaiting execution view.',
     execute: () => {
       if (!selectedOption) {
         return

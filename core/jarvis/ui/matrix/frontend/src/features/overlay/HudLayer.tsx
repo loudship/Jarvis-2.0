@@ -17,7 +17,7 @@ export function HudLayer({ workspaceRef }: HudLayerProps) {
 
   if (isCompactMode) {
     return (
-      <aside className="flex h-full w-[clamp(18rem,34vw,26rem)] shrink-0 flex-col overflow-hidden rounded-[1.75rem] border border-cyan-300/12 bg-[linear-gradient(180deg,rgba(2,6,23,0.92),rgba(2,12,18,0.88))] shadow-[0_30px_80px_rgba(0,0,0,0.34)] backdrop-blur-2xl">
+      <aside className="pointer-events-auto absolute bottom-28 right-4 top-24 z-40 flex w-[min(26rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-[1.75rem] border border-cyan-300/12 bg-[linear-gradient(180deg,rgba(2,6,23,0.92),rgba(2,12,18,0.88))] shadow-[0_30px_80px_rgba(0,0,0,0.34)] backdrop-blur-2xl">
         <div className="border-b border-cyan-300/10 p-4">
           <div className="font-mono text-[0.62rem] uppercase tracking-[0.34em] text-cyan-300/66">Compact Mode Dock</div>
           <TelemetryQuickPills className="mt-3 justify-start" />

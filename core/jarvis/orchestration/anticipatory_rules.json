@@ -1,1 +1,212 @@
-{   "schema_version": "1.0",   "rules": [     {       "rule_id": "librarian_context_refresh",       "priority": "high",       "description": "Refresh the local workspace index during creative-development focus sessions.",       "debounce_seconds": 20,       "triggers": [         {           "kind": "foreground_executable",           "executables": [             "code.exe",             "unrealengine.exe",             "pycharm64.exe"           ]         }       ],       "actions": [         {           "type": "run_worker_node",           "action_id": "refresh_workspace",           "template_id": "librarian_context_refresh",           "title": "Librarian Context Refresh",           "timeout_sec": 180,           "config": {             "workspace_root": "C:/Jarvis/workspace",             "recursive": true,             "max_files": 512           }         },         {           "type": "index_refresh_manifest",           "action_id": "index_workspace_manifest",           "source_action_id": "refresh_workspace",           "output_port_id": "manifest"         },         {           "type": "host_ram_prefetch",           "action_id": "prewarm_critic_host_ram",           "model_key": "critic/default",           "candidate_paths": [             "C:/Jarvis/models/llm/qwen2.5-7b.gguf"           ]         }       ]     },     {       "rule_id": "lore_consistency_check",       "priority": "medium",       "description": "Run a background lore consistency pass while writing in Obsidian or Word.",       "debounce_seconds": 45,       "triggers": [         {           "kind": "foreground_executable",           "executables": [             "obsidian.exe",             "winword.exe"           ]         }       ],       "actions": [         {           "type": "run_worker_node",           "action_id": "lore_consistency_scan",           "template_id": "critic",           "title": "Lore Consistency Check",           "timeout_sec": 150,           "config": {             "tone": "diagnostic"           },           "resolved_inputs": [             {               "target_port_id": "draft",               "payload_type": "text",               "text_template": "Traverse the \"Synthetic Sunrise\" manuscript nodes and flag any lore contradictions in the UMB journal. Focus app: {exe_name}. Window: {window_title}."             }           ]         },         {           "type": "journal_worker_outputs",           "action_id": "journal_lore_findings",           "source_action_id": "lore_consistency_scan",           "output_port_id": "notes",           "event_type": "orchestration.lore_consistency.completed",           "max_chars": 4000         }       ]     },     {       "rule_id": "flux_lora_prewarming",       "priority": "low",       "description": "Pre-warm FLUX into the BestEffort GPU lane during visual work or extended idle.",       "debounce_seconds": 120,       "triggers": [         {           "kind": "foreground_executable",           "executables": [             "blender.exe"           ]         },         {           "kind": "idle_duration",           "idle_seconds_gte": 300         }       ],       "actions": [         {           "type": "gpu_model_prewarm",           "action_id": "prewarm_flux_gpu",           "model_key": "genesis_vision",           "priority": "besteffort"         }       ]     },     {       "rule_id": "wddm_reflex_guard",       "priority": "critical",       "description": "Emergency host-RAM eviction when non-Jarvis VRAM pressure crosses 2GB.",       "debounce_seconds": 2,       "triggers": [         {           "kind": "watchdog_non_jarvis_vram_mb",           "threshold_mb": 2048         }       ],       "actions": [         {           "type": "glm_evict_all",           "action_id": "emergency_host_ram_evict",           "target": "HOST_RAM",           "reason": "non_jarvis_vram_gt_2gb"         }       ]     }   ] }
+{
+  "schema_version": "1.0",
+  "rules": [
+    {
+      "rule_id": "librarian_context_refresh",
+      "priority": "high",
+      "description": "Refresh the local workspace index during creative-development focus sessions.",
+      "debounce_seconds": 20,
+      "triggers": [
+        {
+          "kind": "foreground_executable",
+          "executables": [
+            "code.exe",
+            "unrealengine.exe",
+            "pycharm64.exe"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "run_worker_node",
+          "action_id": "refresh_workspace",
+          "template_id": "librarian_context_refresh",
+          "title": "Librarian Context Refresh",
+          "timeout_sec": 180,
+          "config": {
+            "workspace_root": "C:/Jarvis/workspace",
+            "recursive": true,
+            "max_files": 512
+          }
+        },
+        {
+          "type": "index_refresh_manifest",
+          "action_id": "index_workspace_manifest",
+          "source_action_id": "refresh_workspace",
+          "output_port_id": "manifest"
+        },
+        {
+          "type": "host_ram_prefetch",
+          "action_id": "prewarm_critic_host_ram",
+          "model_key": "critic/default",
+          "candidate_paths": [
+            "C:/Jarvis/models/llm/qwen2.5-7b.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "rule_id": "lore_consistency_check",
+      "priority": "medium",
+      "description": "Run a background lore consistency pass while writing in Obsidian or Word.",
+      "debounce_seconds": 45,
+      "triggers": [
+        {
+          "kind": "foreground_executable",
+          "executables": [
+            "obsidian.exe",
+            "winword.exe"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "run_worker_node",
+          "action_id": "lore_consistency_scan",
+          "template_id": "critic",
+          "title": "Lore Consistency Check",
+          "timeout_sec": 150,
+          "config": {
+            "tone": "diagnostic"
+          },
+          "resolved_inputs": [
+            {
+              "target_port_id": "draft",
+              "payload_type": "text",
+              "text_template": "Traverse the \"Synthetic Sunrise\" manuscript nodes and flag any lore contradictions in the UMB journal. Focus app: {exe_name}. Window: {window_title}."
+            }
+          ]
+        },
+        {
+          "type": "journal_worker_outputs",
+          "action_id": "journal_lore_findings",
+          "source_action_id": "lore_consistency_scan",
+          "output_port_id": "notes",
+          "event_type": "orchestration.lore_consistency.completed",
+          "max_chars": 4000
+        }
+      ]
+    },
+    {
+      "rule_id": "flux_lora_prewarming",
+      "priority": "low",
+      "description": "Pre-warm FLUX into the BestEffort GPU lane during visual work or extended idle.",
+      "debounce_seconds": 120,
+      "triggers": [
+        {
+          "kind": "foreground_executable",
+          "executables": [
+            "blender.exe"
+          ]
+        },
+        {
+          "kind": "idle_duration",
+          "idle_seconds_gte": 300
+        }
+      ],
+      "actions": [
+        {
+          "type": "gpu_model_prewarm",
+          "action_id": "prewarm_flux_gpu",
+          "model_key": "genesis_vision",
+          "priority": "besteffort"
+        }
+      ]
+    },
+    {
+      "rule_id": "wddm_reflex_guard",
+      "priority": "critical",
+      "description": "Emergency host-RAM eviction when non-Jarvis VRAM pressure crosses 2GB.",
+      "debounce_seconds": 2,
+      "triggers": [
+        {
+          "kind": "watchdog_non_jarvis_vram_mb",
+          "threshold_mb": 2048
+        }
+      ],
+      "actions": [
+        {
+          "type": "glm_evict_all",
+          "action_id": "emergency_host_ram_evict",
+          "target": "HOST_RAM",
+          "reason": "non_jarvis_vram_gt_2gb"
+        }
+      ]
+    },
+    {
+      "rule_id": "system_diagnostic",
+      "priority": "medium",
+      "description": "Emit safe simulated telemetry spikes for Ghost HUD validation without touching live GLM eviction paths.",
+      "debounce_seconds": 1,
+      "triggers": [
+        {
+          "kind": "manual_trigger"
+        }
+      ],
+      "actions": [
+        {
+          "type": "emit_journal_event",
+          "action_id": "emit_glm_sample",
+          "stream": "telemetry",
+          "event_type": "glm.wddm.sampled",
+          "aggregate_id": "system_diagnostic:glm_sample",
+          "payload": {
+            "simulated": true,
+            "source": "system_diagnostic",
+            "reason": "system_diagnostic_telemetry_spike",
+            "timestamp": "{timestamp}",
+            "local_usage_mb": "11840",
+            "usage_mb": "11840",
+            "jarvis_vram_mb": "6400",
+            "current_allocated_mb": "6400",
+            "non_jarvis_vram_mb": "5440",
+            "gpu_safe_budget_mb": "11488",
+            "gpu_local_budget_mb": "12288",
+            "watchdog_threshold_mb": "2048"
+          }
+        },
+        {
+          "type": "emit_journal_event",
+          "action_id": "emit_vram_alert",
+          "stream": "telemetry",
+          "event_type": "VRAM_ARBITER_ALERT",
+          "aggregate_id": "system_diagnostic:vram_alert",
+          "payload": {
+            "simulated": true,
+            "source": "system_diagnostic",
+            "reason": "system_diagnostic_alert",
+            "timestamp": "{timestamp}",
+            "local_usage_mb": "12140",
+            "jarvis_vram_mb": "6400",
+            "non_jarvis_vram_mb": "5740",
+            "gpu_safe_budget_mb": "11488",
+            "watchdog_threshold_mb": "2048",
+            "severity": "emergency"
+          }
+        },
+        {
+          "type": "emit_journal_event",
+          "action_id": "emit_reflex_event",
+          "stream": "orchestration",
+          "event_type": "orchestration.wddm.reflex",
+          "aggregate_id": "system_diagnostic",
+          "payload": {
+            "simulated": true,
+            "source": "system_diagnostic",
+            "reason": "system_diagnostic_simulated_reflex",
+            "timestamp": "{timestamp}",
+            "target": "HOST_RAM",
+            "non_jarvis_vram_mb": "5740",
+            "sample": {
+              "simulated": true,
+              "timestamp": "{timestamp}",
+              "local_usage_mb": "12140",
+              "jarvis_vram_mb": "6400",
+              "non_jarvis_vram_mb": "5740"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

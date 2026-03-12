@@ -28,8 +28,8 @@ export function PromptWindow({ workspaceRef }: PromptWindowProps) {
       title="Floating Prompt Pad"
       subtitle={
         selectedOption
-          ? `${selectedOption.label} armed. Execute stays anchored in the bottom dock.`
-          : 'Author the prompt here while execution controls stay anchored in the bottom dock.'
+          ? `${selectedOption.label} armed. Execute stays anchored in the command station.`
+          : 'Author the prompt here while execution controls stay anchored in the command station.'
       }
       bodyClassName="p-4"
     >
@@ -50,7 +50,7 @@ export function PromptWindow({ workspaceRef }: PromptWindowProps) {
           <div className="font-mono text-[0.6rem] uppercase tracking-[0.28em] text-cyan-300/66">Armed Target</div>
           <div className="mt-2 text-sm text-cyan-50/82">{selectedOption?.label ?? 'No executable target available'}</div>
           <div className="mt-2 text-[0.72rem] leading-5 text-cyan-100/62">
-            {selectedOption?.description ?? 'Select a blueprint or rule target from the bottom dock to arm execution.'}
+            {selectedOption?.description ?? 'Select a blueprint or rule target from the command station to arm execution.'}
           </div>
         </section>
 

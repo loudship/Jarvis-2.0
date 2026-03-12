@@ -85,6 +85,15 @@ const RULE_SYNTHETIC_TEMPLATES = {
     actionTitle: 'Emergency Host RAM Evict',
     templateId: 'glm_evict_all',
   },
+  system_diagnostic: {
+    executionId: 'rule:system_diagnostic',
+    title: 'System Diagnostic',
+    laneKey: 'hardware_reflex' as LaneKey,
+    triggerKind: 'manual' as TriggerKind,
+    actionNodeId: 'emit_diagnostic_signal',
+    actionTitle: 'Emit Telemetry Spike',
+    templateId: 'emit_journal_event',
+  },
 } as const
 
 const BOOT_EXECUTION_ID = 'system:boot_sequence'
@@ -483,6 +492,14 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
             summary: String(event.payload.summary ?? ''),
             error: String(event.payload.error ?? ''),
             output_manifest: parseJsonValue(event.payload.output_manifest_json as string | undefined),
+            output: parseJsonValue(
+              (event.payload.output_json as string | undefined) ??
+                (event.payload.output as JsonValue | undefined),
+            ),
+            runtime: parseJsonValue(
+              (event.payload.runtime_json as string | undefined) ??
+                (event.payload.runtime as JsonValue | undefined),
+            ),
             started_at: Number(event.payload.started_at ?? 0) || null,
             finished_at: Number(event.payload.finished_at ?? 0) || null,
             updated_at: Number(event.payload.updated_at ?? event.created_at ?? Date.now()),
@@ -559,6 +576,7 @@ type NodeInspectorSnapshot = {
   triggerPayload: JsonObject
   ruleId: string
   nodeRuntime: ExecutionNodeRuntime
+  runtimeOutput?: JsonValue
   nodeResults: PipelineResult[]
   outputManifest: JsonValue
   error: string
@@ -578,6 +596,37 @@ function getExecutionRevisionKey(state: ExecutionStoreState, executionId: string
 function asStableObject(value: JsonValue | undefined): JsonObject {
   const object = coerceObject(value)
   return Object.keys(object).length ? object : EMPTY_JSON_OBJECT
+}
+
+function hasMeaningfulValue(value: JsonValue | undefined): boolean {
+  if (value === undefined || value === null || value === '') {
+    return false
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0
+  }
+  if (typeof value === 'object') {
+    return Object.keys(coerceObject(value)).length > 0
+  }
+  return true
+}
+
+function extractRuntimeOutput(nodeRuntime: ExecutionNodeRuntime): JsonValue | undefined {
+  const runtimeRecord = nodeRuntime as ExecutionNodeRuntime & {
+    output?: JsonValue | string
+    runtime?: JsonValue | string
+  }
+  const directOutput =
+    runtimeRecord.output === undefined ? undefined : parseJsonValue(runtimeRecord.output as JsonValue | string | undefined)
+  if (hasMeaningfulValue(directOutput)) {
+    return directOutput
+  }
+
+  const runtimePayload =
+    runtimeRecord.runtime === undefined ? undefined : parseJsonValue(runtimeRecord.runtime as JsonValue | string | undefined)
+  const runtimeObject = coerceObject(runtimePayload)
+  const nestedOutput = runtimeObject.output
+  return hasMeaningfulValue(nestedOutput) ? nestedOutput : undefined
 }
 
 function buildExecutionNodeRuntime(
@@ -792,6 +841,7 @@ export function selectNodeInspectorContext(executionId: string, nodeId: string):
       : EMPTY_PIPELINE_RESULTS
     const outputManifest =
       'output_manifest' in nodeRuntime ? (nodeRuntime.output_manifest ?? EMPTY_JSON_OBJECT) : EMPTY_JSON_OBJECT
+    const runtimeOutput = extractRuntimeOutput(nodeRuntime)
 
     lastRevisionKey = revisionKey
     lastSnapshot = {
@@ -800,6 +850,7 @@ export function selectNodeInspectorContext(executionId: string, nodeId: string):
       triggerPayload,
       ruleId: String(uiContext.rule_id ?? ''),
       nodeRuntime,
+      runtimeOutput,
       nodeResults,
       outputManifest,
       error: String(('error' in nodeRuntime ? nodeRuntime.error : '') || execution?.error || ''),
