@@ -486,6 +486,22 @@ class WorkerPool:
                 "process_exitcode": result.process_exitcode if result is not None else meta.get("last_process_exitcode"),
             }
 
+    def describe_workers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            descriptors = sorted(self._descriptors.values(), key=lambda descriptor: int(descriptor.worker_index))
+            return [
+                {
+                    "worker_id": str(descriptor.worker_id),
+                    "worker_index": int(descriptor.worker_index),
+                    "pid": int(descriptor.pid or 0),
+                    "state": descriptor.state.value,
+                    "active_request_id": str(descriptor.active_request_id or ""),
+                    "started_at": float(descriptor.started_at),
+                    "last_event_at": float(descriptor.last_event_at),
+                }
+                for descriptor in descriptors
+            ]
+
     def _spawn_worker_locked(self, index: int, worker_id: str | None = None) -> None:
         request_queue = self._request_queue
         result_queue = self._result_queue
