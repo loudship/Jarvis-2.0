@@ -4,6 +4,19 @@ import { buildBlueprintSubmissionCommand, buildRuleTriggerCommand } from './disp
 import { selectActiveProjection, useCanvasStore, useExecutionStore, useTransportStore } from '../../store/matrixStore'
 import type { BridgeRuleTarget } from '../../types/bridge'
 
+const EMPTY_NODE_OVERRIDES: Record<string, { x: number; y: number }> = {}
+const EMPTY_SIZE_OVERRIDES: Record<string, { width: number; height: number }> = {}
+const EMPTY_EDGE_OVERRIDES: Record<
+  string,
+  {
+    id: string
+    source: string
+    target: string
+    sourceHandle?: string
+    targetHandle?: string
+  }
+> = {}
+
 type CommandTargetOption =
   | {
       id: 'canvas-blueprint'
@@ -40,9 +53,15 @@ export function CommandTerminal() {
 
   const activeProjection = useCanvasStore(selectActiveProjection)
   const selectedProjectionId = useCanvasStore((state) => state.selectedProjectionId)
-  const nodePositionOverrides = useCanvasStore((state) => state.nodePositionOverrides[selectedProjectionId] ?? {})
-  const nodeSizeOverrides = useCanvasStore((state) => state.nodeSizeOverrides[selectedProjectionId] ?? {})
-  const manualEdgeOverrides = useCanvasStore((state) => state.manualEdgeOverrides[selectedProjectionId] ?? {})
+  const nodePositionOverrides = useCanvasStore(
+    (state) => state.nodePositionOverrides[selectedProjectionId] ?? EMPTY_NODE_OVERRIDES,
+  )
+  const nodeSizeOverrides = useCanvasStore(
+    (state) => state.nodeSizeOverrides[selectedProjectionId] ?? EMPTY_SIZE_OVERRIDES,
+  )
+  const manualEdgeOverrides = useCanvasStore(
+    (state) => state.manualEdgeOverrides[selectedProjectionId] ?? EMPTY_EDGE_OVERRIDES,
+  )
   const selectProjection = useCanvasStore((state) => state.selectProjection)
   const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
   const execution = useExecutionStore((state) =>
@@ -91,27 +110,27 @@ export function CommandTerminal() {
     textarea.style.height = `${Math.min(220, textarea.scrollHeight)}px`
   }, [prompt])
 
-  useEffect(() => {
+  const resolvedSelectedTargetId = useMemo(() => {
     if (!options.length) {
-      if (selectedTargetId) {
-        setCommandTargetId('')
-      }
-      return
+      return ''
     }
 
-    if (!options.some((option) => option.id === selectedTargetId)) {
-      if (
-        selectedTargetId === 'canvas-blueprint' &&
-        pendingExecution &&
-        selectedProjectionId === pendingExecution.projectionId
-      ) {
-        return
-      }
-      setCommandTargetId(options[0].id)
+    if (options.some((option) => option.id === selectedTargetId)) {
+      return selectedTargetId
     }
-  }, [options, pendingExecution, selectedProjectionId, selectedTargetId, setCommandTargetId])
 
-  const selectedOption = options.find((option) => option.id === selectedTargetId)
+    if (
+      selectedTargetId === 'canvas-blueprint' &&
+      pendingExecution &&
+      selectedProjectionId === pendingExecution.projectionId
+    ) {
+      return selectedTargetId
+    }
+
+    return options[0]?.id ?? ''
+  }, [options, pendingExecution, selectedProjectionId, selectedTargetId])
+
+  const selectedOption = options.find((option) => option.id === resolvedSelectedTargetId) ?? options[0]
   const blueprintValidation = useMemo(
     () =>
       selectedOption?.kind === 'canvas_blueprint'
@@ -186,7 +205,7 @@ export function CommandTerminal() {
           <label className="flex flex-col rounded-[1.35rem] border border-cyan-300/12 bg-black/38 px-4 py-3">
             <span className="font-mono text-[0.62rem] uppercase tracking-[0.28em] text-cyan-300/68">Pipeline Target</span>
             <select
-              value={selectedTargetId}
+              value={resolvedSelectedTargetId}
               onChange={(event) => {
                 setCommandTargetId(event.target.value)
                 clearTerminalError()

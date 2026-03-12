@@ -218,26 +218,30 @@ export const useTransportStore = create<TransportState>((set) => ({
       return updated ? { commands } : state
     }),
   setCommandPrompt: (prompt) =>
-    set((state) => ({
-      commandTerminal:
-        state.commandTerminal.prompt === prompt
-          ? state.commandTerminal
-          : {
-              ...state.commandTerminal,
-              prompt,
-            },
-    })),
+    set((state) => {
+      if (state.commandTerminal.prompt === prompt) {
+        return state
+      }
+      return {
+        commandTerminal: {
+          ...state.commandTerminal,
+          prompt,
+        },
+      }
+    }),
   setCommandTargetId: (selectedTargetId) =>
-    set((state) => ({
-      commandTerminal:
-        state.commandTerminal.selectedTargetId === selectedTargetId
-          ? state.commandTerminal
-          : {
-              ...state.commandTerminal,
-              selectedTargetId,
-              lastError: '',
-            },
-    })),
+    set((state) => {
+      if (state.commandTerminal.selectedTargetId === selectedTargetId && !state.commandTerminal.lastError) {
+        return state
+      }
+      return {
+        commandTerminal: {
+          ...state.commandTerminal,
+          selectedTargetId,
+          lastError: '',
+        },
+      }
+    }),
   beginTerminalDispatch: (pendingCommandId, pendingTargetKind, pendingExecution = null) =>
     set((state) => ({
       commandTerminal: {
@@ -266,15 +270,17 @@ export const useTransportStore = create<TransportState>((set) => ({
       }
     }),
   clearTerminalError: () =>
-    set((state) => ({
-      commandTerminal:
-        state.commandTerminal.lastError
-          ? {
-              ...state.commandTerminal,
-              lastError: '',
-            }
-          : state.commandTerminal,
-    })),
+    set((state) => {
+      if (!state.commandTerminal.lastError) {
+        return state
+      }
+      return {
+        commandTerminal: {
+          ...state.commandTerminal,
+          lastError: '',
+        },
+      }
+    }),
   setActiveHeartbeatExecution: (executionId) =>
     set((state) =>
       state.activeHeartbeatExecutionId === executionId

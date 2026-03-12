@@ -300,6 +300,48 @@ function normalizeConnectionHandle(
   return handleId
 }
 
+function hasMeaningfulViewportNodeChange(
+  changes: ViewportNodeChange[],
+  viewportNodes: ViewportNode[],
+  nodePositionOverrides: NodePositionOverrides,
+  nodeSizeOverrides: NodeSizeOverrides,
+): boolean {
+  const nodeLookup = new Map(viewportNodes.map((node) => [node.id, node]))
+
+  return changes.some((change) => {
+    if (!('id' in change)) {
+      return false
+    }
+
+    const node = nodeLookup.get(change.id)
+    const executionId = String(node?.data?.executionId ?? '')
+    const nodeId = String(node?.data?.nodeId ?? '')
+    if (!executionId || !nodeId) {
+      return false
+    }
+
+    if (change.type === 'position' && node?.position) {
+      const currentPosition = nodePositionOverrides[executionId]?.[nodeId] ?? node.position
+      const nextPosition = change.position ?? node.position
+      return (
+        Math.round(currentPosition.x) !== Math.round(nextPosition.x) ||
+        Math.round(currentPosition.y) !== Math.round(nextPosition.y)
+      )
+    }
+
+    if (change.type === 'dimensions' && change.dimensions && node) {
+      const currentWidth = Math.round(nodeSizeOverrides[executionId]?.[nodeId]?.width ?? node.width ?? 0)
+      const currentHeight = Math.round(nodeSizeOverrides[executionId]?.[nodeId]?.height ?? node.height ?? 0)
+      return (
+        currentWidth !== Math.round(change.dimensions.width) ||
+        currentHeight !== Math.round(change.dimensions.height)
+      )
+    }
+
+    return false
+  })
+}
+
 export const useCanvasStore = create<CanvasState>((set) => ({
   projections: {},
   orderedProjectionIds: [],
@@ -381,7 +423,15 @@ export const useCanvasStore = create<CanvasState>((set) => ({
   clearSelectedNode: () => set({ selectedNode: null }),
   applyViewportNodeChanges: (changes) =>
     set((state) => {
-      if (!changes.length) {
+      if (
+        !changes.length ||
+        !hasMeaningfulViewportNodeChange(
+          changes,
+          state.viewportNodes,
+          state.nodePositionOverrides,
+          state.nodeSizeOverrides,
+        )
+      ) {
         return state
       }
 
