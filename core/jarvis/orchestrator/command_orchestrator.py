@@ -359,33 +359,49 @@ class CommandOrchestrator:
         if normalized in {"/pipeline_cancel", "pipeline_cancel"}:
             if isinstance(args, dict):
                 execution_id = str(args.get("execution_id") or "").strip() or None
+                rule_id = str(args.get("rule_id") or "").strip()
                 reason = str(args.get("reason") or "cancelled").strip() or "cancelled"
             else:
                 execution_id = str(args or "").strip() or None
+                rule_id = ""
                 reason = "cancelled"
-            cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
-            if not cancelled and execution_id:
-                cancelled = bool(get_shared_anticipatory_engine(auto_start=False).cancel_execution(execution_id, reason=reason))
+            engine = get_shared_anticipatory_engine(auto_start=False)
+            cancelled = False
+            if execution_id is not None:
+                cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
+                if not cancelled:
+                    cancelled = bool(engine.cancel_execution(execution_id, reason=reason))
+            elif rule_id:
+                cancelled = bool(engine.cancel_rule(rule_id, reason=reason))
+            else:
+                cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=None, reason=reason)
             if cancelled:
-                return True, f"Pipeline cancellation requested for {execution_id or 'active execution'}."
+                return True, f"Pipeline cancellation requested for {rule_id or execution_id or 'active execution'}."
             return False, "No matching active execution to cancel."
 
         if normalized in {"/pipeline_pause", "pipeline_pause"}:
             if isinstance(args, dict):
                 execution_id = str(args.get("execution_id") or "").strip()
+                rule_id = str(args.get("rule_id") or "").strip()
                 reason = str(args.get("reason") or "user_paused").strip() or "user_paused"
             else:
                 execution_id = str(args or "").strip()
+                rule_id = ""
                 reason = "user_paused"
-            if not execution_id:
-                return False, "Pipeline pause requires an execution_id."
+            if not execution_id and not rule_id:
+                return False, "Pipeline pause requires an execution_id or rule_id."
 
             engine = get_shared_anticipatory_engine(auto_start=False)
-            context = self._resolve_rule_context(execution_id)
-            rule_id = str(context.get("rule_id") or "").strip()
-            cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
-            if not cancelled:
-                cancelled = bool(engine.cancel_execution(execution_id, reason=reason))
+            if not rule_id and execution_id:
+                context = self._resolve_rule_context(execution_id)
+                rule_id = str(context.get("rule_id") or "").strip()
+            cancelled = False
+            if execution_id:
+                cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
+                if not cancelled:
+                    cancelled = bool(engine.cancel_execution(execution_id, reason=reason))
+            elif rule_id:
+                cancelled = bool(engine.cancel_rule(rule_id, reason=reason))
             paused = bool(rule_id and engine.pause_rule(rule_id))
             if cancelled or paused:
                 target = rule_id or execution_id

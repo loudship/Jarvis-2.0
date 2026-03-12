@@ -12,6 +12,12 @@ import { useCanvasStore, useExecutionStore, useOverlayStore, useTransportStore }
 const DEFAULT_BRIDGE_URL = import.meta.env.VITE_UMB_WS_URL ?? 'ws://127.0.0.1:8765'
 const FRAME_CHUNK_SIZE = 48
 
+function countQueuedCommands(): number {
+  return useTransportStore
+    .getState()
+    .commands.reduce((count, command) => count + (command.status === 'queued' ? 1 : 0), 0)
+}
+
 function isExecutionEvent(event: JournalEvent): boolean {
   return (
     event.event_type === 'pipeline.execution.updated' ||
@@ -37,6 +43,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
   useEffect(() => {
     let disposed = false
     let attempt = 0
+    let queuedCommandCount = countQueuedCommands()
 
     const scheduleFlush = () => {
       if (frameRef.current !== null) {
@@ -115,6 +122,10 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         return
       }
 
+      if (socketRef.current && socketRef.current.readyState <= WebSocket.OPEN) {
+        return
+      }
+
       useTransportStore.getState().setConnectionState('connecting')
       const socket = new WebSocket(url)
       socketRef.current = socket
@@ -167,12 +178,22 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
       })
 
       socket.addEventListener('error', () => {
-        socket.close()
+        if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
+          socket.close()
+        }
       })
     }
 
-    const unsubscribe = useTransportStore.subscribe(() => {
-      drainCommandQueue()
+    const unsubscribe = useTransportStore.subscribe((state) => {
+      const nextQueuedCommandCount = state.commands.reduce(
+        (count, command) => count + (command.status === 'queued' ? 1 : 0),
+        0,
+      )
+      const shouldDrain = nextQueuedCommandCount > queuedCommandCount && nextQueuedCommandCount > 0
+      queuedCommandCount = nextQueuedCommandCount
+      if (shouldDrain) {
+        drainCommandQueue()
+      }
     })
 
     connect()

@@ -672,6 +672,19 @@ class InferenceRouter:
             now = time.time()
             if now - self._last_trim_at < 0.25:
                 return False
+            current_allocated_mb = int(getattr(self.lease_manager, "current_allocated_mb", 0) or 0)
+
+        umb.log_event(
+            "glm.wddm.sampled",
+            {
+                "shared_usage_mb": int(shared_usage_mb or 0),
+                "local_usage_mb": int(local_usage_mb or 0),
+                "jarvis_vram_mb": int(current_allocated_mb),
+                "non_jarvis_vram_mb": max(0, int(local_usage_mb or 0) - int(current_allocated_mb)),
+                "reason": "watchdog_shared_vram",
+                "timestamp": time.time(),
+            },
+        )
 
         trimmed = self.trim_kv_cache(keep_tokens=256, drop_tokens=512)
         if trimmed:

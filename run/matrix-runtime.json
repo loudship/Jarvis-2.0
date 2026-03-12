@@ -1,0 +1,15 @@
+{
+  "anticipatory_engine_active": true,
+  "command_orchestrator_active": true,
+  "frontend_dist": "C:/Jarvis/core/jarvis/ui/matrix/frontend/dist",
+  "http_url": "http://127.0.0.1:8000",
+  "runtime_pid": 27400,
+  "status": "online",
+  "timestamp": 1773329874.9487467,
+  "worker_pool": {
+    "workers": []
+  },
+  "worker_pool_started": false,
+  "workspace_root": "C:\\Jarvis",
+  "ws_url": "ws://127.0.0.1:8765"
+}

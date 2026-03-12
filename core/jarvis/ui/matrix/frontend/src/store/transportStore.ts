@@ -37,17 +37,32 @@ export const useTransportStore = create<TransportState>((set) => ({
   bufferedEventCount: 0,
   lastSequenceId: 0,
   commands: [],
-  setConnectionState: (connectionState) => set({ connectionState }),
-  noteBootstrap: () => set({ bootstrapReady: true }),
+  setConnectionState: (connectionState) =>
+    set((state) => (state.connectionState === connectionState ? state : { connectionState })),
+  noteBootstrap: () =>
+    set((state) => (state.bootstrapReady ? state : { bootstrapReady: true })),
   noteBufferedEvents: (count) =>
-    set((state) => ({
-      bufferedEventCount: Math.max(0, state.bufferedEventCount + Math.max(0, Number(count) || 0)),
-    })),
+    set((state) => {
+      const delta = Math.max(0, Number(count) || 0)
+      if (!delta) {
+        return state
+      }
+      return {
+        bufferedEventCount: Math.max(0, state.bufferedEventCount + delta),
+      }
+    }),
   noteFlush: (processedCount, lastSequenceId) =>
-    set((state) => ({
-      bufferedEventCount: Math.max(0, state.bufferedEventCount - Math.max(0, Number(processedCount) || 0)),
-      lastSequenceId: Math.max(Number(lastSequenceId) || 0, state.lastSequenceId),
-    })),
+    set((state) => {
+      const nextBufferedEventCount = Math.max(0, state.bufferedEventCount - Math.max(0, Number(processedCount) || 0))
+      const nextLastSequenceId = Math.max(Number(lastSequenceId) || 0, state.lastSequenceId)
+      if (nextBufferedEventCount === state.bufferedEventCount && nextLastSequenceId === state.lastSequenceId) {
+        return state
+      }
+      return {
+        bufferedEventCount: nextBufferedEventCount,
+        lastSequenceId: nextLastSequenceId,
+      }
+    }),
   enqueueCommand: (payload) =>
     set((state) => ({
       commands: [
@@ -63,42 +78,70 @@ export const useTransportStore = create<TransportState>((set) => ({
       ].slice(-MAX_COMMAND_HISTORY),
     })),
   markCommandSent: (commandId) =>
-    set((state) => ({
-      commands: state.commands.map((command) =>
-        command.commandId === commandId && command.status === 'queued'
-          ? { ...command, status: 'sent' as const, updatedAt: Date.now() }
-          : command,
-      ),
-    })),
+    set((state) => {
+      let updated = false
+      const commands = state.commands.map((command) => {
+        if (command.commandId !== commandId || command.status !== 'queued') {
+          return command
+        }
+        updated = true
+        return { ...command, status: 'sent' as const, updatedAt: Date.now() }
+      })
+      return updated ? { commands } : state
+    }),
   acknowledgeCommand: (ack) =>
-    set((state) => ({
-      commands: state.commands.map((command) =>
-        command.commandId === ack.command_id
-          ? {
-              ...command,
-              status: (ack.accepted ? 'ack' : 'failed') as 'ack' | 'failed',
-              message: ack.message,
-              updatedAt: Number(ack.timestamp || Date.now()),
-            }
-          : command,
-      ),
-    })),
+    set((state) => {
+      const nextStatus = (ack.accepted ? 'ack' : 'failed') as 'ack' | 'failed'
+      const nextUpdatedAt = Number(ack.timestamp || Date.now())
+      let updated = false
+      const commands = state.commands.map((command) => {
+        if (command.commandId !== ack.command_id) {
+          return command
+        }
+        if (
+          command.status === nextStatus &&
+          command.message === ack.message &&
+          command.updatedAt === nextUpdatedAt
+        ) {
+          return command
+        }
+        updated = true
+        return {
+          ...command,
+          status: nextStatus,
+          message: ack.message,
+          updatedAt: nextUpdatedAt,
+        }
+      })
+      return updated ? { commands } : state
+    }),
   failCommand: (commandId, message) =>
-    set((state) => ({
-      commands: state.commands.map((command) =>
-        command.commandId === commandId
-          ? { ...command, status: 'failed' as const, message, updatedAt: Date.now() }
-          : command,
-      ),
-    })),
+    set((state) => {
+      let updated = false
+      const commands = state.commands.map((command) => {
+        if (command.commandId !== commandId) {
+          return command
+        }
+        if (command.status === 'failed' && command.message === message) {
+          return command
+        }
+        updated = true
+        return { ...command, status: 'failed' as const, message, updatedAt: Date.now() }
+      })
+      return updated ? { commands } : state
+    }),
   requeueInflightCommands: () =>
-    set((state) => ({
-      commands: state.commands.map((command) =>
-        command.status === 'sent'
-          ? { ...command, status: 'queued' as const, message: '', updatedAt: Date.now() }
-          : command,
-      ),
-    })),
+    set((state) => {
+      let updated = false
+      const commands = state.commands.map((command) => {
+        if (command.status !== 'sent') {
+          return command
+        }
+        updated = true
+        return { ...command, status: 'queued' as const, message: '', updatedAt: Date.now() }
+      })
+      return updated ? { commands } : state
+    }),
   reset: () =>
     set((state) => ({
       connectionState: 'offline',
