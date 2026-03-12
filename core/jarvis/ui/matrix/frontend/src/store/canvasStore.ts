@@ -1,7 +1,8 @@
-import { applyNodeChanges, type NodeChange } from '@xyflow/react'
+import { addEdge, applyNodeChanges, type Connection, type NodeChange } from '@xyflow/react'
 import { create } from 'zustand'
 
 import { buildFallbackLayout, buildFlowGraph, defaultLaneOrder } from '../features/workspace/buildFlowGraph'
+import { DEFAULT_SOURCE_HANDLE_IDS, DEFAULT_TARGET_HANDLE_IDS } from '../features/workspace/connectionAnchors'
 import { buildExecutionProjections, buildLayoutJobs } from '../features/workspace/executionProjection'
 import type { ExecutionStoreState } from './executionStore'
 import type { ExecutionProjection, LaneKey, LayoutJob, LayoutResult } from '../types/bridge'
@@ -13,8 +14,15 @@ type NodePositionOverride = { x: number; y: number }
 type NodeSizeOverride = { width: number; height: number }
 type NodePositionOverrides = Record<string, Record<string, NodePositionOverride>>
 type NodeSizeOverrides = Record<string, Record<string, NodeSizeOverride>>
+type ManualEdgeOverride = ExecutionProjection['edges'][number]
+type ManualEdgeOverrides = Record<string, Record<string, ManualEdgeOverride>>
+type OptimisticExecutionNodeIds = Record<string, string[]>
 type ViewportNode = ReturnType<typeof buildFlowGraph>['nodes'][number]
 type ViewportNodeChange = NodeChange<ViewportNode>
+type ConnectViewportResult = {
+  accepted: boolean
+  reason: string
+}
 
 type CanvasState = {
   projections: Record<string, ExecutionProjection>
@@ -32,11 +40,16 @@ type CanvasState = {
   nodeLayouts: Record<string, Record<string, { x: number; y: number }>>
   nodePositionOverrides: NodePositionOverrides
   nodeSizeOverrides: NodeSizeOverrides
+  manualEdgeOverrides: ManualEdgeOverrides
+  optimisticExecutionNodeIds: OptimisticExecutionNodeIds
   syncFromExecutionState: (input: ExecutionStoreState) => void
   selectProjection: (projectionId: string) => void
   selectNode: (executionId: string, nodeId: string) => void
   clearSelectedNode: () => void
   applyViewportNodeChanges: (changes: ViewportNodeChange[]) => void
+  connectViewportNodes: (connection: Connection) => ConnectViewportResult
+  startOptimisticExecution: (projectionId: string, nodeIds: string[]) => void
+  clearOptimisticExecution: (projectionId: string) => void
   markLayoutPending: () => void
   applyLayoutResults: (results: LayoutResult[], mode?: LayoutMode) => void
   applyFallbackLayout: () => void
@@ -138,6 +151,155 @@ function resolveEffectiveLayoutPositions(results: LayoutResult[], overrides: Nod
   })
 }
 
+function buildCurrentLayoutResults(
+  projections: Record<string, ExecutionProjection>,
+  nodeLayouts: Record<string, Record<string, { x: number; y: number }>>,
+  viewportNodes: ViewportNode[],
+): LayoutResult[] {
+  const viewportNodeLookup = new Map(viewportNodes.map((node) => [node.id, node.position]))
+
+  return Object.values(projections).map((projection) => {
+    const positions = Object.fromEntries(
+      projection.nodes.map((node, index) => {
+        const viewportNodeId = `${projection.projectionId}:${node.id}`
+        return [
+          node.id,
+          nodeLayouts[projection.projectionId]?.[node.id] ??
+            viewportNodeLookup.get(viewportNodeId) ?? {
+              x: 120 + index * 360,
+              y: 120,
+            },
+        ]
+      }),
+    )
+
+    return {
+      projectionId: projection.projectionId,
+      executionId: projection.executionId,
+      topologyRevision: projection.topologyRevision,
+      laneKey: projection.laneKey,
+      positions,
+      bounds: {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+      },
+    }
+  })
+}
+
+function pruneManualEdgeOverrides(
+  map: ManualEdgeOverrides,
+  projections: Record<string, ExecutionProjection>,
+  previousProjections: Record<string, ExecutionProjection>,
+): ManualEdgeOverrides {
+  return Object.fromEntries(
+    Object.values(projections).flatMap((projection) => {
+      const previousProjection = previousProjections[projection.projectionId]
+      if (!previousProjection || previousProjection.topologyRevision !== projection.topologyRevision) {
+        return []
+      }
+
+      const currentEntries = map[projection.projectionId] ?? {}
+      const validNodeIds = new Set(projection.nodeIds)
+      const nextEntries = Object.fromEntries(
+        Object.entries(currentEntries).filter(([, edge]) => validNodeIds.has(edge.source) && validNodeIds.has(edge.target)),
+      ) as Record<string, ManualEdgeOverride>
+      return Object.keys(nextEntries).length ? [[projection.projectionId, nextEntries]] : []
+    }),
+  )
+}
+
+function pruneOptimisticExecutions(
+  map: OptimisticExecutionNodeIds,
+  projections: Record<string, ExecutionProjection>,
+): OptimisticExecutionNodeIds {
+  return Object.fromEntries(
+    Object.entries(map).flatMap(([projectionId, nodeIds]) => {
+      const projection = projections[projectionId]
+      if (!projection) {
+        return [[projectionId, nodeIds]]
+      }
+
+      const status = String(projection.status ?? '').toLowerCase()
+      if (['succeeded', 'completed', 'failed', 'cancelled', 'degraded'].includes(status)) {
+        return []
+      }
+
+      const validNodeIds = nodeIds.filter((nodeId) => projection.nodeIds.includes(nodeId))
+      const fallbackNodeIds = validNodeIds.length
+        ? validNodeIds
+        : projection.entryNodeIds.filter((nodeId) => projection.nodeIds.includes(nodeId))
+      return fallbackNodeIds.length ? [[projectionId, fallbackNodeIds]] : []
+    }),
+  )
+}
+
+function rebuildViewportGraph(
+  state: Pick<
+    CanvasState,
+    | 'projections'
+    | 'nodeLayouts'
+    | 'viewportNodes'
+    | 'nodeSizeOverrides'
+    | 'manualEdgeOverrides'
+    | 'optimisticExecutionNodeIds'
+  >,
+) {
+  const currentResults = buildCurrentLayoutResults(state.projections, state.nodeLayouts, state.viewportNodes)
+  return buildFlowGraph(
+    state.projections,
+    currentResults,
+    state.nodeSizeOverrides,
+    state.manualEdgeOverrides,
+    state.optimisticExecutionNodeIds,
+  )
+}
+
+const INPUT_PRIORITY = ['prompt', 'draft', 'query', 'topic', 'payload']
+
+function resolvePreferredPortId(node: ViewportNode | undefined, direction: 'input' | 'output'): string {
+  const ports = Array.isArray(node?.data?.ports) ? node.data.ports : []
+  const filtered = ports.filter((port) => port.direction === direction)
+  if (!filtered.length) {
+    return ''
+  }
+
+  if (direction === 'input') {
+    for (const portId of INPUT_PRIORITY) {
+      const match = filtered.find((port) => port.id === portId)
+      if (match) {
+        return match.id
+      }
+    }
+    const typedMatch = filtered.find((port) => ['text', 'any'].includes(String(port.port_type ?? '').toLowerCase()))
+    return typedMatch?.id ?? filtered[0].id
+  }
+
+  const typedMatch = filtered.find((port) => ['text', 'json', 'any'].includes(String(port.port_type ?? '').toLowerCase()))
+  return typedMatch?.id ?? filtered[0].id
+}
+
+function normalizeConnectionHandle(
+  handleId: string | null | undefined,
+  node: ViewportNode | undefined,
+  direction: 'input' | 'output',
+): string | undefined {
+  if (!handleId) {
+    return resolvePreferredPortId(node, direction) || undefined
+  }
+
+  if (
+    (direction === 'output' && DEFAULT_SOURCE_HANDLE_IDS.some((anchorId) => anchorId === handleId)) ||
+    (direction === 'input' && DEFAULT_TARGET_HANDLE_IDS.some((anchorId) => anchorId === handleId))
+  ) {
+    return resolvePreferredPortId(node, direction) || undefined
+  }
+
+  return handleId
+}
+
 export const useCanvasStore = create<CanvasState>((set) => ({
   projections: {},
   orderedProjectionIds: [],
@@ -154,6 +316,8 @@ export const useCanvasStore = create<CanvasState>((set) => ({
   nodeLayouts: {},
   nodePositionOverrides: {},
   nodeSizeOverrides: {},
+  manualEdgeOverrides: {},
+  optimisticExecutionNodeIds: {},
   syncFromExecutionState: (input) =>
     set((state) => {
       const projections = buildExecutionProjections(input)
@@ -161,6 +325,8 @@ export const useCanvasStore = create<CanvasState>((set) => ({
       const nodeLayouts = pruneProjectionNodeMap(state.nodeLayouts, projections)
       const nodePositionOverrides = pruneProjectionNodeMap(state.nodePositionOverrides, projections)
       const nodeSizeOverrides = pruneProjectionNodeMap(state.nodeSizeOverrides, projections)
+      const manualEdgeOverrides = pruneManualEdgeOverrides(state.manualEdgeOverrides, projections, state.projections)
+      const optimisticExecutionNodeIds = pruneOptimisticExecutions(state.optimisticExecutionNodeIds, projections)
       const orderedProjectionIds = topologyChanged ? stableProjectionOrder(projections, state.laneOrder) : state.orderedProjectionIds
       const selectedProjectionId = chooseSelection(
         topologyChanged ? orderedProjectionIds : state.orderedProjectionIds,
@@ -173,8 +339,7 @@ export const useCanvasStore = create<CanvasState>((set) => ({
           ? state.selectedNode
           : null
       const layoutJobs = topologyChanged ? buildLayoutJobs(projections, nodeLayouts, nodeSizeOverrides) : state.layoutJobs
-
-      return {
+      const nextState: Partial<CanvasState> = {
         projections,
         orderedProjectionIds: topologyChanged ? orderedProjectionIds : state.orderedProjectionIds,
         selectedProjectionId,
@@ -182,10 +347,26 @@ export const useCanvasStore = create<CanvasState>((set) => ({
         nodeLayouts,
         nodePositionOverrides,
         nodeSizeOverrides,
+        manualEdgeOverrides,
+        optimisticExecutionNodeIds,
         layoutJobs,
         layoutRequestVersion: topologyChanged ? state.layoutRequestVersion + 1 : state.layoutRequestVersion,
         layoutStatus: topologyChanged ? 'pending' : state.layoutStatus,
       }
+
+      if (!topologyChanged && state.layoutStatus !== 'idle') {
+        const { nodes, edges } = buildFlowGraph(
+          projections,
+          buildCurrentLayoutResults(projections, nodeLayouts, state.viewportNodes),
+          nodeSizeOverrides,
+          manualEdgeOverrides,
+          optimisticExecutionNodeIds,
+        )
+        nextState.viewportNodes = nodes
+        nextState.viewportEdges = edges
+      }
+
+      return nextState
     }),
   selectProjection: (selectedProjectionId) =>
     set((state) => ({
@@ -247,6 +428,138 @@ export const useCanvasStore = create<CanvasState>((set) => ({
         nodeSizeOverrides: nextSizeOverrides,
       }
     }),
+  connectViewportNodes: (connection) => {
+    let result: ConnectViewportResult = {
+      accepted: false,
+      reason: 'Connection was ignored.',
+    }
+
+    set((state) => {
+      if (!connection.source || !connection.target || connection.source === connection.target) {
+        result = { accepted: false, reason: 'Connections require two distinct nodes.' }
+        return state
+      }
+
+      const sourceNode = state.viewportNodes.find((node) => node.id === connection.source)
+      const targetNode = state.viewportNodes.find((node) => node.id === connection.target)
+      if (!sourceNode || !targetNode) {
+        result = { accepted: false, reason: 'Connection endpoint was not found.' }
+        return state
+      }
+
+      const projectionId = String(sourceNode.data?.executionId ?? '')
+      const targetProjectionId = String(targetNode.data?.executionId ?? '')
+      if (!projectionId || projectionId !== targetProjectionId) {
+        result = { accepted: false, reason: 'Connections must stay within a single execution graph.' }
+        return state
+      }
+
+      const projection = state.projections[projectionId]
+      if (!projection || projection.family !== 'pipeline') {
+        result = { accepted: false, reason: 'Only executable pipeline projections accept manual wiring.' }
+        return state
+      }
+
+      const sourceNodeId = String(sourceNode.data?.nodeId ?? '')
+      const targetNodeId = String(targetNode.data?.nodeId ?? '')
+      const sourceProjectionNode = projection.nodes.find((node) => node.id === sourceNodeId)
+      const targetProjectionNode = projection.nodes.find((node) => node.id === targetNodeId)
+      if (!sourceProjectionNode || !targetProjectionNode) {
+        result = { accepted: false, reason: 'Projection nodes could not be resolved.' }
+        return state
+      }
+
+      if (sourceProjectionNode.role === 'trigger' || targetProjectionNode.role === 'trigger') {
+        result = { accepted: false, reason: 'Trigger nodes remain non-connectable UI anchors.' }
+        return state
+      }
+
+      const sourceHandle = normalizeConnectionHandle(connection.sourceHandle, sourceNode, 'output')
+      const targetHandle = normalizeConnectionHandle(connection.targetHandle, targetNode, 'input')
+      const candidateViewportEdges = addEdge(
+        {
+          source: connection.source,
+          target: connection.target,
+          sourceHandle: sourceHandle ?? null,
+          targetHandle: targetHandle ?? null,
+        },
+        state.viewportEdges,
+      )
+      if (candidateViewportEdges.length === state.viewportEdges.length) {
+        result = { accepted: false, reason: 'That connection already exists.' }
+        return state
+      }
+
+      const edgeId = `${sourceNodeId}:${sourceHandle ?? ''}->${targetNodeId}:${targetHandle ?? ''}`
+      const nextManualEdgeOverrides = {
+        ...state.manualEdgeOverrides,
+        [projectionId]: {
+          ...(state.manualEdgeOverrides[projectionId] ?? {}),
+          [edgeId]: {
+            id: edgeId,
+            source: sourceNodeId,
+            target: targetNodeId,
+            sourceHandle,
+            targetHandle,
+          },
+        },
+      }
+      const nextGraph = buildFlowGraph(
+        state.projections,
+        buildCurrentLayoutResults(state.projections, state.nodeLayouts, state.viewportNodes),
+        state.nodeSizeOverrides,
+        nextManualEdgeOverrides,
+        state.optimisticExecutionNodeIds,
+      )
+      result = { accepted: true, reason: '' }
+      return {
+        manualEdgeOverrides: nextManualEdgeOverrides,
+        viewportNodes: nextGraph.nodes,
+        viewportEdges: nextGraph.edges,
+      }
+    })
+
+    return result
+  },
+  startOptimisticExecution: (projectionId, nodeIds) =>
+    set((state) => {
+      const nextOptimisticExecutionNodeIds = {
+        ...state.optimisticExecutionNodeIds,
+        [projectionId]: [...new Set(nodeIds.filter(Boolean))],
+      }
+      const nextGraph = buildFlowGraph(
+        state.projections,
+        buildCurrentLayoutResults(state.projections, state.nodeLayouts, state.viewportNodes),
+        state.nodeSizeOverrides,
+        state.manualEdgeOverrides,
+        nextOptimisticExecutionNodeIds,
+      )
+      return {
+        optimisticExecutionNodeIds: nextOptimisticExecutionNodeIds,
+        viewportNodes: nextGraph.nodes,
+        viewportEdges: nextGraph.edges,
+      }
+    }),
+  clearOptimisticExecution: (projectionId) =>
+    set((state) => {
+      if (!state.optimisticExecutionNodeIds[projectionId]) {
+        return state
+      }
+      const nextOptimisticExecutionNodeIds = { ...state.optimisticExecutionNodeIds }
+      delete nextOptimisticExecutionNodeIds[projectionId]
+      const nextGraph = buildFlowGraph(
+        state.projections,
+        buildCurrentLayoutResults(state.projections, state.nodeLayouts, state.viewportNodes),
+        state.nodeSizeOverrides,
+        state.manualEdgeOverrides,
+        nextOptimisticExecutionNodeIds,
+      )
+      return {
+        optimisticExecutionNodeIds: nextOptimisticExecutionNodeIds,
+        viewportNodes: nextGraph.nodes,
+        viewportEdges: nextGraph.edges,
+      }
+    }),
   markLayoutPending: () => set({ layoutStatus: 'pending' }),
   applyLayoutResults: (results, mode = 'elk') =>
     set((state) => {
@@ -255,7 +568,13 @@ export const useCanvasStore = create<CanvasState>((set) => ({
       for (const result of effectiveResults) {
         nodeLayouts[result.projectionId] = result.positions
       }
-      const { nodes, edges } = buildFlowGraph(state.projections, effectiveResults, state.nodeSizeOverrides)
+      const { nodes, edges } = buildFlowGraph(
+        state.projections,
+        effectiveResults,
+        state.nodeSizeOverrides,
+        state.manualEdgeOverrides,
+        state.optimisticExecutionNodeIds,
+      )
       return {
         nodeLayouts,
         viewportNodes: nodes,
@@ -273,7 +592,13 @@ export const useCanvasStore = create<CanvasState>((set) => ({
       for (const result of effectiveResults) {
         nodeLayouts[result.projectionId] = result.positions
       }
-      const { nodes, edges } = buildFlowGraph(state.projections, effectiveResults, state.nodeSizeOverrides)
+      const { nodes, edges } = buildFlowGraph(
+        state.projections,
+        effectiveResults,
+        state.nodeSizeOverrides,
+        state.manualEdgeOverrides,
+        state.optimisticExecutionNodeIds,
+      )
       return {
         nodeLayouts,
         viewportNodes: nodes,

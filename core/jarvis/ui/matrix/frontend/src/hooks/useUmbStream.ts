@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import type {
   BridgeBootstrapPayload,
   BridgeCommandAck,
+  BridgeHeartbeatPayload,
   BridgeMessage,
   BridgeTelemetryPayload,
   JournalEvent,
@@ -33,6 +34,7 @@ function isExecutionEvent(event: JournalEvent): boolean {
 
 export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
   const reconnectTimer = useRef<number | null>(null)
+  const heartbeatTimerRef = useRef<number | null>(null)
   const frameRef = useRef<number | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const sessionRef = useRef(0)
@@ -47,6 +49,56 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
     let queuedCommandCount = countQueuedCommands()
     const sessionId = sessionRef.current + 1
     sessionRef.current = sessionId
+
+    const clearHeartbeatLoop = () => {
+      if (heartbeatTimerRef.current !== null) {
+        window.clearInterval(heartbeatTimerRef.current)
+        heartbeatTimerRef.current = null
+      }
+    }
+
+    const sendHeartbeat = () => {
+      const socket = socketRef.current
+      const transportState = useTransportStore.getState()
+      if (
+        disposed ||
+        !socket ||
+        socket.readyState !== WebSocket.OPEN ||
+        !transportState.activeHeartbeatExecutionId
+      ) {
+        return
+      }
+
+      const payload: BridgeHeartbeatPayload = {
+        ui_session_id: transportState.uiSessionId,
+        heartbeat_key: transportState.heartbeatKey,
+        execution_id: transportState.activeHeartbeatExecutionId,
+        surface: 'matrix_frontend',
+        timestamp: Math.floor(Date.now() / 1000),
+      }
+      socket.send(JSON.stringify({ type: 'bridge.heartbeat', payload }))
+    }
+
+    const syncHeartbeatLoop = () => {
+      const socket = socketRef.current
+      const shouldRun =
+        !disposed &&
+        !!socket &&
+        socket.readyState === WebSocket.OPEN &&
+        !!useTransportStore.getState().activeHeartbeatExecutionId
+
+      if (!shouldRun) {
+        clearHeartbeatLoop()
+        return
+      }
+
+      if (heartbeatTimerRef.current === null) {
+        sendHeartbeat()
+        heartbeatTimerRef.current = window.setInterval(() => {
+          sendHeartbeat()
+        }, 1000)
+      }
+    }
 
     const scheduleFlush = () => {
       if (frameRef.current !== null) {
@@ -69,7 +121,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         useExecutionStore.getState().ingestBootstrap(pendingBootstrap)
         useOverlayStore.getState().ingestBootstrap(pendingBootstrap)
         useCanvasStore.getState().syncFromExecutionState(useExecutionStore.getState())
-        useTransportStore.getState().noteBootstrap()
+        useTransportStore.getState().noteBootstrap(pendingBootstrap.available_rule_targets ?? [])
       }
 
       const pendingTelemetry = pendingTelemetryRef.current
@@ -91,6 +143,20 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
       }
       useOverlayStore.getState().ingestJournalEvents(chunk)
       useCanvasStore.getState().syncFromExecutionState(useExecutionStore.getState())
+      const activeExecutionId = useTransportStore.getState().activeHeartbeatExecutionId
+      if (activeExecutionId) {
+        const execution = useExecutionStore.getState().pipelineExecutions[activeExecutionId]
+        const projection = useCanvasStore.getState().projections[activeExecutionId]
+        const status = String(execution?.status ?? '').toLowerCase()
+        if (projection?.activeNodeIds.length || status === 'running' || status === 'starting') {
+          useCanvasStore.getState().clearOptimisticExecution(activeExecutionId)
+        }
+        if (['succeeded', 'completed', 'failed', 'cancelled', 'degraded'].includes(status)) {
+          useCanvasStore.getState().clearOptimisticExecution(activeExecutionId)
+          useTransportStore.getState().clearActiveHeartbeatExecution(activeExecutionId)
+          syncHeartbeatLoop()
+        }
+      }
       useTransportStore.getState().noteFlush(chunk.length, Number(chunk.at(-1)?.sequence_id ?? 0))
 
       if (queuedEvents.length) {
@@ -145,6 +211,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         attempt = 0
         useTransportStore.getState().setConnectionState('online')
         drainCommandQueue()
+        syncHeartbeatLoop()
       })
 
       socket.addEventListener('message', (messageEvent) => {
@@ -172,7 +239,28 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
             return
           }
           if (parsed.type === 'bridge.command.ack') {
-            useTransportStore.getState().acknowledgeCommand(parsed.payload as BridgeCommandAck)
+            const ack = parsed.payload as BridgeCommandAck
+            const matchingCommand = useTransportStore
+              .getState()
+              .commands.find((command) => command.commandId === ack.command_id)
+            useTransportStore.getState().acknowledgeCommand(ack)
+            useTransportStore.getState().completeTerminalDispatch(ack.command_id, ack.accepted, ack.message)
+
+            if (matchingCommand?.payload.action === 'SUBMIT_BLUEPRINT') {
+              const executionId = matchingCommand.payload.execution_id
+              if (ack.accepted) {
+                useCanvasStore.getState().startOptimisticExecution(
+                  executionId,
+                  matchingCommand.meta?.entryNodeIds ?? [],
+                )
+                useTransportStore.getState().setActiveHeartbeatExecution(executionId)
+                syncHeartbeatLoop()
+              } else {
+                useCanvasStore.getState().clearOptimisticExecution(executionId)
+                useTransportStore.getState().clearActiveHeartbeatExecution(executionId)
+                syncHeartbeatLoop()
+              }
+            }
           }
         } catch (_error) {
           useTransportStore.getState().setConnectionState('offline')
@@ -183,6 +271,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         if (socketRef.current === socket) {
           socketRef.current = null
         }
+        clearHeartbeatLoop()
         if (disposed || sessionRef.current !== sessionId) {
           return
         }
@@ -216,6 +305,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
       if (shouldDrain) {
         drainCommandQueue()
       }
+      syncHeartbeatLoop()
     })
 
     connect()
@@ -230,6 +320,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         window.clearTimeout(reconnectTimer.current)
         reconnectTimer.current = null
       }
+      clearHeartbeatLoop()
       if (frameRef.current !== null) {
         window.cancelAnimationFrame(frameRef.current)
         frameRef.current = null

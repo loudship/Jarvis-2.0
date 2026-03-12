@@ -79,12 +79,13 @@ export function buildExecutionNodeViewModel(
   runtime: ExecutionNodeRuntime,
   isExecutionSelected: boolean,
   isNodeSelected: boolean,
+  isOptimisticRunning: boolean,
 ): ExecutionNodeViewModel {
   const status = String(runtime.status ?? 'queued').toLowerCase()
   const error = String(('error' in runtime ? runtime.error : '') || '')
   const summary = String(('summary' in runtime ? runtime.summary : '') || '')
   const grouped = splitPorts(data.ports ?? [])
-  const activeGlow = ['running', 'starting'].includes(status)
+  const activeGlow = ['running', 'starting'].includes(status) || isOptimisticRunning
     ? 'processing-glow ring-1 ring-cyan-300/42 shadow-[0_0_44px_rgba(34,211,238,0.2)]'
     : isNodeSelected
       ? 'ring-1 ring-cyan-300/40 shadow-[0_0_32px_rgba(34,211,238,0.16)]'
@@ -111,7 +112,7 @@ export function buildExecutionNodeViewModel(
     bodyToneClassName:
       status === 'failed'
         ? 'text-rose-100/82'
-        : status === 'running' || status === 'starting'
+        : status === 'running' || status === 'starting' || isOptimisticRunning
           ? 'text-cyan-50/90'
           : 'text-cyan-100/78',
   }

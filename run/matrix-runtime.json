@@ -3,9 +3,9 @@
   "command_orchestrator_active": true,
   "frontend_dist": "C:/Jarvis/core/jarvis/ui/matrix/frontend/dist",
   "http_url": "http://127.0.0.1:8000",
-  "runtime_pid": 37248,
+  "runtime_pid": 33888,
   "status": "online",
-  "timestamp": 1773338292.873308,
+  "timestamp": 1773342309.1233041,
   "worker_pool": {
     "workers": []
   },

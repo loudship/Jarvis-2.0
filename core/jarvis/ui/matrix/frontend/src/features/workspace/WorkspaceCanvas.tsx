@@ -43,6 +43,7 @@ function WorkspaceCanvasInner() {
   const selectNode = useCanvasStore((state) => state.selectNode)
   const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
   const applyViewportNodeChanges = useCanvasStore((state) => state.applyViewportNodeChanges)
+  const connectViewportNodes = useCanvasStore((state) => state.connectViewportNodes)
   const nodes = useCanvasStore((state) => state.viewportNodes)
   const edges = useCanvasStore((state) => state.viewportEdges)
   const layoutRevision = useCanvasStore((state) => state.layoutRevision)
@@ -163,6 +164,7 @@ function WorkspaceCanvasInner() {
         minZoom={0.18}
         maxZoom={1.75}
         nodeTypes={executionNodeTypes}
+        onConnect={connectViewportNodes}
         onNodesChange={applyViewportNodeChanges}
         onNodeClick={(_event, node) => {
           const executionId = String(node.data?.executionId ?? '')

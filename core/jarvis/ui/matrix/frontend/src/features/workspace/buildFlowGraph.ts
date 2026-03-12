@@ -9,6 +9,20 @@ type FlowGraph = {
 }
 
 type NodeSizeLookup = Record<string, Record<string, { width: number; height: number }>>
+type ManualEdgeLookup = Record<
+  string,
+  Record<
+    string,
+    {
+      id: string
+      source: string
+      target: string
+      sourceHandle?: string
+      targetHandle?: string
+    }
+  >
+>
+type OptimisticNodeLookup = Record<string, string[]>
 
 const LANE_ORDER: LaneKey[] = [
   'creative_development',
@@ -66,6 +80,8 @@ export function buildFlowGraph(
   projections: Record<string, ExecutionProjection>,
   layoutResults: LayoutResult[],
   sizeOverrides: NodeSizeLookup = {},
+  manualEdgeOverrides: ManualEdgeLookup = {},
+  optimisticNodeActivity: OptimisticNodeLookup = {},
 ): FlowGraph {
   const positionLookup = new Map(layoutResults.map((result) => [result.projectionId, result.positions]))
   const nodes: Node<ExecutionNodeData>[] = []
@@ -106,8 +122,18 @@ export function buildFlowGraph(
         },
       })
     }
-    for (const edge of projection.edges) {
-      const isActive = projection.activeNodeIds.includes(edge.source) || projection.activeNodeIds.includes(edge.target)
+    const projectionEdges = [
+      ...projection.edges,
+      ...Object.values(manualEdgeOverrides[projection.projectionId] ?? {}),
+    ]
+    const optimisticNodeIds = new Set(optimisticNodeActivity[projection.projectionId] ?? [])
+
+    for (const edge of projectionEdges) {
+      const isActive =
+        projection.activeNodeIds.includes(edge.source) ||
+        projection.activeNodeIds.includes(edge.target) ||
+        optimisticNodeIds.has(edge.source) ||
+        optimisticNodeIds.has(edge.target)
       edges.push({
         id: `${projection.projectionId}:${edge.id}`,
         source: `${projection.projectionId}:${edge.source}`,

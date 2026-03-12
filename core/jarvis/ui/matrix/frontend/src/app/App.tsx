@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 
 import { WorkspaceCanvas } from '../features/workspace/WorkspaceCanvas'
+import { CommandTerminal } from '../features/workspace/CommandTerminal'
 import { HudLayer } from '../features/overlay/HudLayer'
 import { useViewportCompactMode } from '../hooks/useViewportCompactMode'
 import { useHudStore, useTransportStore } from '../store/matrixStore'
@@ -58,8 +59,11 @@ export function App() {
               ref={workspaceRef}
               className={joinClasses('relative min-h-0 flex-1', isCompactMode && 'flex items-stretch gap-4')}
             >
-              <div className={joinClasses('min-h-0', isCompactMode ? 'flex-1' : 'h-full')}>
-                <WorkspaceCanvas />
+              <div className={joinClasses('flex min-h-0 flex-col gap-4', isCompactMode ? 'flex-1' : 'h-full w-full')}>
+                <div className="min-h-0 flex-1">
+                  <WorkspaceCanvas />
+                </div>
+                <CommandTerminal />
               </div>
               <HudLayer workspaceRef={workspaceRef} />
             </div>

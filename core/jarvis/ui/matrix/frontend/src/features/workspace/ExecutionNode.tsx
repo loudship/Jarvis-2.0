@@ -2,6 +2,7 @@ import { Handle, NodeResizer, Position, type Node, type NodeProps } from '@xyflo
 
 import { selectExecutionNodeRuntime, useCanvasStore, useExecutionStore } from '../../store/matrixStore'
 import type { CanvasNodeRole, LaneKey, PipelinePort } from '../../types/bridge'
+import { DEFAULT_SOURCE_HANDLE_IDS, DEFAULT_TARGET_HANDLE_IDS } from './connectionAnchors'
 import { buildExecutionNodeViewModel } from './executionNodeViewModel'
 
 export type ExecutionNodeData = {
@@ -82,10 +83,54 @@ function PortColumn({
   )
 }
 
+function DirectionalAnchorHandles({ visible }: { visible: boolean }) {
+  if (!visible) {
+    return null
+  }
+
+  return (
+    <>
+      <Handle
+        id={DEFAULT_TARGET_HANDLE_IDS[0]}
+        type="target"
+        position={Position.Left}
+        className="!left-2 !top-1/2 !h-3.5 !w-3.5 !-translate-x-1/2 !-translate-y-1/2 !border-2 !border-cyan-100/75 !bg-slate-950 !shadow-[0_0_14px_rgba(34,211,238,0.26)]"
+      />
+      <Handle
+        id={DEFAULT_TARGET_HANDLE_IDS[1]}
+        type="target"
+        position={Position.Top}
+        className="!left-1/2 !top-2 !h-3.5 !w-3.5 !-translate-x-1/2 !-translate-y-1/2 !border-2 !border-cyan-100/75 !bg-slate-950 !shadow-[0_0_14px_rgba(34,211,238,0.26)]"
+      />
+      <Handle
+        id={DEFAULT_SOURCE_HANDLE_IDS[0]}
+        type="source"
+        position={Position.Right}
+        className="!right-2 !top-1/2 !h-3.5 !w-3.5 !translate-x-1/2 !-translate-y-1/2 !border-2 !border-cyan-100/75 !bg-slate-950 !shadow-[0_0_14px_rgba(34,211,238,0.26)]"
+      />
+      <Handle
+        id={DEFAULT_SOURCE_HANDLE_IDS[1]}
+        type="source"
+        position={Position.Bottom}
+        className="!left-1/2 !bottom-2 !h-3.5 !w-3.5 !-translate-x-1/2 !translate-y-1/2 !border-2 !border-cyan-100/75 !bg-slate-950 !shadow-[0_0_14px_rgba(34,211,238,0.26)]"
+      />
+    </>
+  )
+}
+
 export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) {
   const runtime = useExecutionStore(selectExecutionNodeRuntime(data.executionId, data.nodeId))
   const isExecutionSelected = useCanvasStore((state) => state.selectedProjectionId === data.executionId)
-  const viewModel = buildExecutionNodeViewModel(data, runtime, isExecutionSelected, selected)
+  const isOptimisticRunning = useCanvasStore((state) =>
+    Boolean(state.optimisticExecutionNodeIds[data.executionId]?.includes(data.nodeId)),
+  )
+  const viewModel = buildExecutionNodeViewModel(
+    data,
+    runtime,
+    isExecutionSelected,
+    selected,
+    isOptimisticRunning,
+  )
   const minimumSize =
     data.kind === 'trigger'
       ? { minWidth: 220, minHeight: 132 }
@@ -95,6 +140,7 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
 
   return (
     <div className={viewModel.frameClassName}>
+      <DirectionalAnchorHandles visible={data.kind !== 'trigger'} />
       <NodeResizer
         isVisible={selected}
         minWidth={minimumSize.minWidth}

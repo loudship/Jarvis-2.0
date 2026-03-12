@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 try:
@@ -20,6 +21,7 @@ from core.jarvis.orchestrator.command_orchestrator import command_orchestrator
 from core.jarvis.umb.umb_daemon import UMB_Daemon, umb
 
 logger = logging.getLogger("Matrix_UmbWebSocketBridge")
+RULES_MANIFEST_PATH = Path(__file__).resolve().parents[2] / "orchestration" / "anticipatory_rules.json"
 
 
 @dataclass(frozen=True)
@@ -212,7 +214,23 @@ class MatrixUmbWebSocketBridge:
         if not isinstance(envelope, dict):
             return
 
-        if str(envelope.get("type") or "") != "bridge.command":
+        envelope_type = str(envelope.get("type") or "")
+        if envelope_type == "bridge.heartbeat":
+            payload = envelope.get("payload")
+            if isinstance(payload, dict):
+                heartbeat_key = str(payload.get("heartbeat_key") or "").strip()
+                ui_session_id = str(payload.get("ui_session_id") or "").strip()
+                if heartbeat_key and ui_session_id:
+                    umb.upsert_ui_heartbeat(
+                        heartbeat_key,
+                        ui_session_id,
+                        execution_id=str(payload.get("execution_id") or "").strip() or None,
+                        payload=dict(payload),
+                        updated_at=float(payload.get("timestamp") or time.time()),
+                    )
+            return
+
+        if envelope_type != "bridge.command":
             return
 
         payload = envelope.get("payload")
@@ -268,6 +286,7 @@ class MatrixUmbWebSocketBridge:
             "PAUSE_EXECUTION": "/pipeline_pause",
             "MANUAL_TRIGGER": "/rule_trigger",
             "CANCEL_EXECUTION": "/pipeline_cancel",
+            "SUBMIT_BLUEPRINT": "/pipeline_blueprint",
         }
         command = command_map.get(normalized)
         if not command:
@@ -289,8 +308,41 @@ class MatrixUmbWebSocketBridge:
             "system_events": self._snapshot_system_events(),
             "journal_events": list(self._recent_events),
             "hardware_snapshot": self._snapshot_hardware(),
+            "available_rule_targets": self._snapshot_rule_targets(),
             "generated_at": time.time(),
         }
+
+    @staticmethod
+    def _humanize_rule_title(rule_id: str) -> str:
+        text = str(rule_id or "").replace("_", " ").replace("-", " ").strip()
+        return " ".join(part.capitalize() for part in text.split()) or "Untitled Rule"
+
+    def _snapshot_rule_targets(self) -> list[dict[str, Any]]:
+        try:
+            manifest = json.loads(RULES_MANIFEST_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            logger.debug("Matrix bridge failed to load anticipatory rule manifest.", exc_info=True)
+            return []
+
+        rules = manifest.get("rules")
+        if not isinstance(rules, list):
+            return []
+
+        targets: list[dict[str, Any]] = []
+        for item in rules:
+            if not isinstance(item, dict):
+                continue
+            rule_id = str(item.get("rule_id") or "").strip()
+            if not rule_id:
+                continue
+            targets.append(
+                {
+                    "rule_id": rule_id,
+                    "title": self._humanize_rule_title(rule_id),
+                    "description": str(item.get("description") or "").strip(),
+                }
+            )
+        return targets
 
     def _prime_recent_events(self) -> None:
         if not hasattr(self.umb, "read_journal"):

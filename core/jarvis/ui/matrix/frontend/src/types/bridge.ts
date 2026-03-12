@@ -119,6 +119,7 @@ export interface BridgeBootstrapPayload {
   system_events: SystemEvent[]
   journal_events: JournalEvent[]
   hardware_snapshot?: BridgeTelemetryPayload
+  available_rule_targets?: BridgeRuleTarget[]
   generated_at: number
 }
 
@@ -127,7 +128,13 @@ export interface BridgeMessage<T = unknown> {
   payload: T
 }
 
-export type BridgeCommandAction = 'PAUSE_EXECUTION' | 'MANUAL_TRIGGER' | 'CANCEL_EXECUTION'
+export interface BridgeRuleTarget {
+  rule_id: string
+  title: string
+  description: string
+}
+
+export type BridgeCommandAction = 'PAUSE_EXECUTION' | 'MANUAL_TRIGGER' | 'CANCEL_EXECUTION' | 'SUBMIT_BLUEPRINT'
 
 export interface PauseExecutionCommand {
   command_id: string
@@ -146,6 +153,21 @@ export interface ManualTriggerCommand {
   source: 'matrix_frontend'
 }
 
+export interface SubmitBlueprintCommand {
+  command_id: string
+  action: 'SUBMIT_BLUEPRINT'
+  execution_id: string
+  graph_id: string
+  ui_session_id: string
+  heartbeat_key: string
+  submitted_at: string
+  topological_order: string[]
+  nodes: PipelineBlueprintNode[]
+  edges: PipelineBlueprintEdge[]
+  ui_context: JsonObject
+  source: 'matrix_frontend'
+}
+
 export interface CancelExecutionCommand {
   command_id: string
   action: 'CANCEL_EXECUTION'
@@ -155,7 +177,11 @@ export interface CancelExecutionCommand {
   reason: string
 }
 
-export type BridgeCommand = PauseExecutionCommand | ManualTriggerCommand | CancelExecutionCommand
+export type BridgeCommand =
+  | PauseExecutionCommand
+  | ManualTriggerCommand
+  | CancelExecutionCommand
+  | SubmitBlueprintCommand
 
 export interface BridgeCommandAck {
   command_id: string
@@ -182,6 +208,14 @@ export interface BridgeTelemetryPayload {
   non_jarvis_vram_mb?: number
   watchdog_threshold_mb?: number
   timestamp?: number
+}
+
+export interface BridgeHeartbeatPayload {
+  ui_session_id: string
+  heartbeat_key: string
+  execution_id?: string
+  surface: string
+  timestamp: number
 }
 
 export type LaneKey =
