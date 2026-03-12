@@ -19,6 +19,48 @@ class CommandOrchestratorTests(unittest.TestCase):
         self.assertIn("exec-77", message)
         cancel_active_execution.assert_called_once_with(execution_id="exec-77", reason="user_cancelled")
 
+    def test_pipeline_pause_cancels_and_pauses_rule(self) -> None:
+        orchestrator = CommandOrchestrator()
+        engine = mock.Mock()
+        with mock.patch("core.jarvis.orchestrator.command_orchestrator.get_shared_anticipatory_engine", return_value=engine), mock.patch(
+            "core.jarvis.orchestrator.command_orchestrator.pipeline_orchestrator.cancel_active_execution",
+            return_value=False,
+        ) as cancel_active_execution, mock.patch.object(
+            orchestrator,
+            "_resolve_rule_context",
+            return_value={"rule_id": "lore_consistency_check", "trigger_payload": {"exe_name": "obsidian.exe"}},
+        ):
+            engine.cancel_execution.return_value = True
+            engine.pause_rule.return_value = True
+
+            success, message = orchestrator._dispatch(
+                "/pipeline_pause",
+                {"execution_id": "exec-lore-1", "reason": "user_paused"},
+            )
+
+        self.assertTrue(success)
+        self.assertIn("lore_consistency_check", message)
+        cancel_active_execution.assert_called_once_with(execution_id="exec-lore-1", reason="user_paused")
+        engine.cancel_execution.assert_called_once_with("exec-lore-1", reason="user_paused")
+        engine.pause_rule.assert_called_once_with("lore_consistency_check")
+
+    def test_rule_trigger_dispatches_to_shared_anticipatory_engine(self) -> None:
+        orchestrator = CommandOrchestrator()
+        engine = mock.Mock()
+        with mock.patch("core.jarvis.orchestrator.command_orchestrator.get_shared_anticipatory_engine", return_value=engine):
+            engine.trigger_rule.return_value = True
+            success, message = orchestrator._dispatch(
+                "/rule_trigger",
+                {"rule_id": "lore_consistency_check", "trigger_payload": {"exe_name": "obsidian.exe"}},
+            )
+
+        self.assertTrue(success)
+        self.assertIn("lore_consistency_check", message)
+        engine.trigger_rule.assert_called_once_with(
+            "lore_consistency_check",
+            trigger_payload={"exe_name": "obsidian.exe"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

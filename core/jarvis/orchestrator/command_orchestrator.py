@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from core.jarvis.arbiter.vram_daemon import arbiter
 from core.jarvis.glm.inference_router import router
+from core.jarvis.orchestration.anticipatory_engine import get_shared_anticipatory_engine
 from core.jarvis.orchestrator.director import director
 from core.jarvis.orchestrator.pipeline_orchestrator import pipeline_orchestrator
 from core.jarvis.orchestrator.plugin_matrix import plugins
@@ -106,6 +107,52 @@ class CommandOrchestrator:
         if isinstance(args, (list, tuple)):
             return tuple(args)
         return (args,)
+
+    @staticmethod
+    def _decode_blueprint(raw_blueprint: Any) -> Dict[str, Any]:
+        if isinstance(raw_blueprint, dict):
+            return dict(raw_blueprint)
+        if raw_blueprint in (None, ""):
+            return {}
+        try:
+            payload = json.loads(str(raw_blueprint))
+        except Exception:
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    def _resolve_rule_context(self, execution_id: str) -> Dict[str, Any]:
+        normalized = str(execution_id or "").strip()
+        if not normalized:
+            return {}
+        try:
+            engine = get_shared_anticipatory_engine(auto_start=False)
+            resolved = engine.resolve_rule_context(normalized)
+            if resolved:
+                return resolved
+        except Exception:
+            logger.debug("Rule context lookup via anticipatory engine failed for %s.", normalized, exc_info=True)
+        try:
+            rows = umb.execute_read(
+                """
+                SELECT blueprint_json
+                FROM pipeline_executions
+                WHERE execution_id = ?
+                LIMIT 1
+                """,
+                (normalized,),
+            )
+        except Exception:
+            return {}
+        if not rows:
+            return {}
+        blueprint = self._decode_blueprint(rows[0]["blueprint_json"])
+        ui_context = blueprint.get("ui_context")
+        if not isinstance(ui_context, dict):
+            return {}
+        return {
+            "rule_id": str(ui_context.get("rule_id") or ""),
+            "trigger_payload": dict(ui_context.get("trigger_payload") or {}),
+        }
 
     def _handle_command(self, event_id: int, payload: Dict[str, Any]):
         cmd = str(payload.get("cmd", "")).strip()
@@ -317,9 +364,47 @@ class CommandOrchestrator:
                 execution_id = str(args or "").strip() or None
                 reason = "cancelled"
             cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
+            if not cancelled and execution_id:
+                cancelled = bool(get_shared_anticipatory_engine(auto_start=False).cancel_execution(execution_id, reason=reason))
             if cancelled:
                 return True, f"Pipeline cancellation requested for {execution_id or 'active execution'}."
             return False, "No matching active execution to cancel."
+
+        if normalized in {"/pipeline_pause", "pipeline_pause"}:
+            if isinstance(args, dict):
+                execution_id = str(args.get("execution_id") or "").strip()
+                reason = str(args.get("reason") or "user_paused").strip() or "user_paused"
+            else:
+                execution_id = str(args or "").strip()
+                reason = "user_paused"
+            if not execution_id:
+                return False, "Pipeline pause requires an execution_id."
+
+            engine = get_shared_anticipatory_engine(auto_start=False)
+            context = self._resolve_rule_context(execution_id)
+            rule_id = str(context.get("rule_id") or "").strip()
+            cancelled = pipeline_orchestrator.cancel_active_execution(execution_id=execution_id, reason=reason)
+            if not cancelled:
+                cancelled = bool(engine.cancel_execution(execution_id, reason=reason))
+            paused = bool(rule_id and engine.pause_rule(rule_id))
+            if cancelled or paused:
+                target = rule_id or execution_id
+                return True, f"Pipeline paused for {target}."
+            return False, "No matching pipeline or anticipatory rule was available to pause."
+
+        if normalized in {"/rule_trigger", "rule_trigger"}:
+            if not isinstance(args, dict):
+                return False, "Rule trigger payload must be a JSON object."
+            rule_id = str(args.get("rule_id") or "").strip()
+            if not rule_id:
+                return False, "Rule trigger requires a rule_id."
+            trigger_payload = args.get("trigger_payload")
+            if trigger_payload is not None and not isinstance(trigger_payload, dict):
+                return False, "trigger_payload must be a JSON object when provided."
+            triggered = get_shared_anticipatory_engine().trigger_rule(rule_id, trigger_payload=trigger_payload or {})
+            if triggered:
+                return True, f"Manual trigger requested for {rule_id}."
+            return False, f"Rule trigger failed for {rule_id}."
 
         if normalized in {"/plugin_reload", "plugin_reload"}:
             count = int(plugins.load_all_plugins())

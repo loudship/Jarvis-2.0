@@ -204,9 +204,11 @@ def load_bridge_module() -> tuple[Any | None, str | None]:
         return None, f"could not load import spec for {BRIDGE_MODULE_PATH}"
 
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
+        sys.modules.pop(spec.name, None)
         return None, f"bridge import failed: {exc}"
     return module, None
 
