@@ -9,6 +9,7 @@ import {
   useHudStore,
   useOverlayStore,
 } from '../../store/matrixStore'
+import type { SystemEvent } from '../../types/bridge'
 import { HudWindow } from './HudWindow'
 
 type TelemetryPanelId = 'hardware' | 'signals'
@@ -23,6 +24,125 @@ function formatGb(valueMb: number): string {
 
 function formatPercent(value: number): string {
   return `${Math.round(Math.max(0, value) * 100)}%`
+}
+
+function formatEventClock(timestamp: number | null | undefined): string {
+  const numericTimestamp = Number(timestamp)
+  if (!Number.isFinite(numericTimestamp) || numericTimestamp <= 0) {
+    return '--:--:--'
+  }
+
+  const milliseconds = numericTimestamp > 1_000_000_000_000 ? numericTimestamp : numericTimestamp * 1000
+  return new Date(milliseconds).toLocaleTimeString([], {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}
+
+function formatEventTitle(eventType: string): string {
+  const titles: Record<string, string> = {
+    'glm.wddm.sampled': 'Watchdog Sample',
+    'VRAM_ARBITER_ALERT': 'VRAM Arbiter Alert',
+    'orchestration.wddm.reflex': 'Watchdog Reflex',
+  }
+
+  return titles[eventType] ?? eventType.replaceAll(/[._]+/g, ' ')
+}
+
+function humanizeStateLabel(value: string): string {
+  return value.replaceAll(/[._-]+/g, ' ').trim().toUpperCase()
+}
+
+function resolveEventBadge(event: SystemEvent): string {
+  const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload : null
+  const explicitLabel = [payload?.state, payload?.status, payload?.risk_name, payload?.reason]
+    .find((value) => typeof value === 'string' && value.trim().length)
+
+  if (typeof explicitLabel === 'string') {
+    return humanizeStateLabel(explicitLabel)
+  }
+
+  if (event.event_type === 'glm.wddm.sampled') {
+    return 'ONLINE'
+  }
+  if (event.event_type === 'VRAM_ARBITER_ALERT') {
+    return 'ALERT'
+  }
+  if (event.event_type === 'orchestration.wddm.reflex') {
+    return 'REFLEX'
+  }
+
+  return 'EVENT'
+}
+
+function eventBadgeTone(label: string): string {
+  if (/(ALERT|DANGER|CRITICAL|EMERGENCY|OOM|FAILED)/.test(label)) {
+    return 'border-rose-300/18 bg-rose-400/12 text-rose-50'
+  }
+  if (/(REFLEX|WATCHDOG|CONSTRAINED)/.test(label)) {
+    return 'border-violet-300/18 bg-violet-400/12 text-violet-50'
+  }
+  if (/(ONLINE|STABLE|READY)/.test(label)) {
+    return 'border-cyan-300/18 bg-cyan-400/12 text-cyan-50'
+  }
+
+  return 'border-cyan-300/12 bg-black/36 text-cyan-100/76'
+}
+
+function formatDetailValue(key: string, value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return ''
+  }
+
+  if (typeof value === 'number' && key.endsWith('_mb')) {
+    return `${Math.round(value).toLocaleString()} MB`
+  }
+
+  return String(value)
+}
+
+function describeEvent(event: SystemEvent): { summary: string; details: string[] } {
+  if (event.text_payload?.trim()) {
+    return { summary: event.text_payload.trim(), details: [] }
+  }
+
+  const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload : null
+  if (!payload) {
+    return {
+      summary: 'No structured payload was attached to this signal.',
+      details: [],
+    }
+  }
+
+  const priorityKeys = [
+    'risk_name',
+    'reason',
+    'local_usage_mb',
+    'shared_usage_mb',
+    'usage_mb',
+    'budget_mb',
+    'non_jarvis_vram_mb',
+    'threshold_mb',
+  ]
+  const details = priorityKeys
+    .flatMap((key) => {
+      const formattedValue = formatDetailValue(key, payload[key as keyof typeof payload])
+      return formattedValue ? [`${key.replaceAll(/_/g, ' ')} ${formattedValue}`] : []
+    })
+    .slice(0, 4)
+
+  const summary =
+    event.event_type === 'glm.wddm.sampled'
+      ? 'Shared and local VRAM pressure sample received from the watchdog path.'
+      : event.event_type === 'VRAM_ARBITER_ALERT'
+        ? 'The arbiter crossed a defined VRAM pressure threshold.'
+        : event.event_type === 'orchestration.wddm.reflex'
+          ? 'The orchestration reflex loop reported a new watchdog state.'
+          : 'System signal received.'
+
+  return { summary, details }
 }
 
 function DockPill({
@@ -71,18 +191,18 @@ function EnvelopeCard({
   return (
     <section className="rounded-[1.4rem] border border-cyan-300/12 bg-black/55 p-4">
       <div className="font-mono text-[0.62rem] uppercase tracking-[0.32em] text-cyan-300/68">{eyebrow}</div>
-      <div className="mt-2 flex items-end justify-between gap-3">
+      <div className="mt-1.5 flex items-end justify-between gap-3">
         <div className="text-sm font-semibold text-cyan-50">{title}</div>
         <div className="text-sm text-cyan-100/74">{valueLabel}</div>
       </div>
-      <div className="relative mt-4 h-3 overflow-hidden rounded-full border border-cyan-300/10 bg-slate-950/88">
+      <div className="relative mt-2.5 h-3 overflow-hidden rounded-full border border-cyan-300/10 bg-slate-950/88">
         {markerRatio !== undefined && (
           <div className="absolute inset-y-0 z-10 w-px bg-cyan-100/70" style={{ left: `${Math.max(0, Math.min(100, markerRatio * 100))}%` }} />
         )}
         <div className={`h-full rounded-full ${tone}`} style={{ width: `${Math.max(4, Math.min(100, ratio * 100))}%` }} />
       </div>
       {markers?.length ? (
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-2 flex flex-wrap gap-2">
           {markers.map((marker) => (
             <div key={marker} className="rounded-full border border-cyan-300/10 bg-slate-950/74 px-2.5 py-1 font-mono text-[0.58rem] uppercase tracking-[0.18em] text-cyan-100/62">
               {marker}
@@ -90,7 +210,7 @@ function EnvelopeCard({
           ))}
         </div>
       ) : null}
-      <div className="mt-3 text-[0.7rem] uppercase tracking-[0.2em] text-cyan-300/62">{footer}</div>
+      <div className="mt-2 text-[0.7rem] uppercase tracking-[0.2em] text-cyan-300/62">{footer}</div>
     </section>
   )
 }
@@ -119,12 +239,36 @@ function SignalCard({ emergency }: { emergency: boolean }) {
       </div>
       <div className="mt-4 space-y-2">
         {recentEvents.length ? (
-          recentEvents.map((event) => (
-            <div key={`${event.event_type}:${event.id}`} className="rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2 text-[0.72rem] leading-5 text-cyan-100/72">
-              <div className="font-mono uppercase tracking-[0.18em] text-cyan-300/62">{event.event_type}</div>
-              <div className="mt-1">{event.text_payload || JSON.stringify(event.payload)}</div>
-            </div>
-          ))
+          recentEvents.map((event) => {
+            const badge = resolveEventBadge(event)
+            const { summary, details } = describeEvent(event)
+
+            return (
+              <div key={`${event.event_type}:${event.id}`} className="rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2 text-[0.72rem] leading-5 text-cyan-100/72">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="font-mono uppercase tracking-[0.18em] text-cyan-300/62">{formatEventTitle(event.event_type)}</div>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full border px-2.5 py-1 font-mono text-[0.56rem] uppercase tracking-[0.18em] ${eventBadgeTone(badge)}`}>
+                      {badge}
+                    </span>
+                    <span className="font-mono text-[0.58rem] uppercase tracking-[0.18em] text-cyan-100/42">
+                      {formatEventClock(event.timestamp)}
+                    </span>
+                  </div>
+                </div>
+                <div className="mt-2 text-[0.74rem] leading-5 text-cyan-100/74">{summary}</div>
+                {details.length ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {details.map((detail) => (
+                      <div key={detail} className="rounded-full border border-cyan-300/10 bg-black/30 px-2.5 py-1 font-mono text-[0.56rem] uppercase tracking-[0.16em] text-cyan-100/60">
+                        {detail}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )
+          })
         ) : (
           <div className="rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2 text-[0.72rem] leading-5 text-cyan-100/68">
             No recent watchdog or system signals have been streamed.

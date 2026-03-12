@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type HudPanelId = 'telemetry' | 'inspector' | 'narrative' | 'swarm'
+export type HudPanelId = 'telemetry' | 'inspector' | 'prompt' | 'narrative' | 'swarm'
 
 export type HudPanelState = {
   x: number
@@ -28,12 +28,13 @@ type HudState = {
   resetLayout: () => void
 }
 
-export const HUD_PANEL_ORDER: HudPanelId[] = ['telemetry', 'inspector', 'narrative', 'swarm']
+export const HUD_PANEL_ORDER: HudPanelId[] = ['telemetry', 'inspector', 'prompt', 'narrative', 'swarm']
 export const HUD_COMPACT_BREAKPOINT = 1024
 
 export const HUD_PANEL_LABELS: Record<HudPanelId, string> = {
   telemetry: 'Telemetry',
   inspector: 'Inspector',
+  prompt: 'Prompt',
   narrative: 'Narrative',
   swarm: 'Swarm Pulse',
 }
@@ -60,6 +61,17 @@ const DEFAULT_PANELS: Record<HudPanelId, HudPanelState> = {
     open: false,
     minimized: false,
     zIndex: 43,
+  },
+  prompt: {
+    x: 140,
+    y: 120,
+    width: 560,
+    height: 360,
+    minWidth: 420,
+    minHeight: 280,
+    open: true,
+    minimized: false,
+    zIndex: 44,
   },
   narrative: {
     x: 140,

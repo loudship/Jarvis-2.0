@@ -33,6 +33,7 @@ function WorkspaceCanvasInner() {
   useCanvasLayout()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const resizeFrameRef = useRef<number | null>(null)
+  const resizeDebounceRef = useRef<number | null>(null)
   const lastContainerSizeRef = useRef({ width: 0, height: 0 })
 
   const activeProjection = useCanvasStore(selectActiveProjection)
@@ -102,20 +103,33 @@ function WorkspaceCanvasInner() {
 
       lastContainerSizeRef.current = { width, height }
 
-      if (resizeFrameRef.current) {
-        window.cancelAnimationFrame(resizeFrameRef.current)
+      if (resizeDebounceRef.current) {
+        window.clearTimeout(resizeDebounceRef.current)
       }
 
-      resizeFrameRef.current = window.requestAnimationFrame(() => {
-        resizeFrameRef.current = null
-        fitCanvasToView(500)
-      })
+      resizeDebounceRef.current = window.setTimeout(() => {
+        resizeDebounceRef.current = null
+
+        if (resizeFrameRef.current) {
+          window.cancelAnimationFrame(resizeFrameRef.current)
+        }
+
+        resizeFrameRef.current = window.requestAnimationFrame(() => {
+          resizeFrameRef.current = null
+          fitCanvasToView(500)
+        })
+      }, 150)
     })
 
     observer.observe(containerElement)
 
     return () => {
       observer.disconnect()
+
+      if (resizeDebounceRef.current) {
+        window.clearTimeout(resizeDebounceRef.current)
+        resizeDebounceRef.current = null
+      }
 
       if (resizeFrameRef.current) {
         window.cancelAnimationFrame(resizeFrameRef.current)

@@ -57,27 +57,25 @@ function PortColumn({
   align: 'left' | 'right'
   ports: PipelinePort[]
 }) {
+  if (!ports.length) {
+    return null
+  }
+
   return (
     <div>
       <div className="mb-2 font-mono text-[0.62rem] uppercase tracking-[0.28em] text-cyan-300/70">{label}</div>
       <div className="space-y-1.5">
-        {ports.length ? (
-          ports.map((port) => (
-            <div
-              key={`${label}:${port.id}`}
-              className={[
-                'overflow-hidden break-words rounded-xl border border-cyan-300/10 bg-slate-950/75 px-2.5 py-1.5 text-[0.68rem] uppercase tracking-[0.16em] text-cyan-100/74',
-                align === 'right' ? 'text-right' : '',
-              ].join(' ')}
-            >
-              {port.name ?? port.id}
-            </div>
-          ))
-        ) : (
-          <div className="rounded-xl border border-cyan-300/8 bg-slate-950/55 px-2.5 py-1.5 text-[0.68rem] uppercase tracking-[0.16em] text-cyan-400/50">
-            None
+        {ports.map((port) => (
+          <div
+            key={`${label}:${port.id}`}
+            className={[
+              'overflow-hidden break-words rounded-xl border border-cyan-300/10 bg-slate-950/75 px-2.5 py-1.5 text-[0.68rem] uppercase tracking-[0.16em] text-cyan-100/74',
+              align === 'right' ? 'text-right' : '',
+            ].join(' ')}
+          >
+            {port.name ?? port.id}
           </div>
-        )}
+        ))}
       </div>
     </div>
   )
@@ -137,6 +135,10 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
       : data.kind === 'boot_step'
         ? { minWidth: 244, minHeight: 156 }
         : { minWidth: 304, minHeight: 196 }
+  const visiblePortColumns = [
+    viewModel.inputs.length ? <PortColumn key="inputs" label="Inputs" align="left" ports={viewModel.inputs} /> : null,
+    viewModel.outputs.length ? <PortColumn key="outputs" label="Outputs" align="right" ports={viewModel.outputs} /> : null,
+  ].filter(Boolean)
 
   return (
     <div className={viewModel.frameClassName}>
@@ -173,10 +175,11 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
         </div>
 
         {viewModel.showPorts ? (
-          <div className="mt-4 grid grid-cols-2 gap-3">
-            <PortColumn label="Inputs" align="left" ports={viewModel.inputs} />
-            <PortColumn label="Outputs" align="right" ports={viewModel.outputs} />
-          </div>
+          visiblePortColumns.length ? (
+            <div className={`mt-4 grid gap-3 ${visiblePortColumns.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {visiblePortColumns}
+            </div>
+          ) : null
         ) : (
           <div className="mt-4 rounded-2xl border border-cyan-300/8 bg-slate-950/60 px-3 py-2 font-mono text-[0.62rem] uppercase tracking-[0.26em] text-cyan-300/62">
             Trigger origin is visible on canvas before the action resolves.

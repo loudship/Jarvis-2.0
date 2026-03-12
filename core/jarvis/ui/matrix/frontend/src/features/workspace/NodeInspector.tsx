@@ -11,6 +11,7 @@ import type {
   PauseExecutionCommand,
 } from '../../types/bridge'
 import { HudWindow } from '../overlay/HudWindow'
+import { JsonCodeBlock } from './JsonCodeBlock'
 
 const LORE_PROMPT_TEMPLATE =
   'Traverse the "Synthetic Sunrise" manuscript nodes and flag any lore contradictions in the UMB journal. Focus app: {exe_name}. Window: {window_title}.'
@@ -83,6 +84,7 @@ export function NodeInspector({ workspaceRef }: NodeInspectorProps) {
     `${result.output_port_id} -> ${result.file_path || result.summary || result.payload_type}`,
     ...asLines(result.metadata).slice(0, 1),
   ])
+  const artifactLines = manifestLines.concat(resultLines)
   const hasSelection = Boolean(selectedNode && projection && state)
   const windowTitle = projection?.title ?? 'No node selected'
   const windowSubtitle = hasSelection
@@ -124,10 +126,12 @@ export function NodeInspector({ workspaceRef }: NodeInspectorProps) {
                 </div>
               ) : null}
               <div>
+                <div className="font-mono text-[0.62rem] uppercase tracking-[0.22em] text-cyan-300/66">Deep State</div>
+                <JsonCodeBlock value={state.uiContext} className="mt-2" />
+              </div>
+              <div>
                 <div className="font-mono text-[0.62rem] uppercase tracking-[0.22em] text-cyan-300/66">Trigger Payload</div>
-                <pre className="mt-2 overflow-hidden break-words whitespace-pre-wrap rounded-2xl border border-cyan-300/10 bg-slate-950/70 px-3 py-2 font-mono text-[0.72rem] text-cyan-100/76">
-                  {JSON.stringify(state.triggerPayload, null, 2)}
-                </pre>
+                <JsonCodeBlock value={state.triggerPayload} className="mt-2" />
               </div>
             </div>
           </section>
@@ -135,14 +139,16 @@ export function NodeInspector({ workspaceRef }: NodeInspectorProps) {
           <section className="flex min-h-0 flex-1 flex-col rounded-[1.15rem] border border-cyan-300/10 bg-black/45 p-3">
             <div className="font-mono text-[0.6rem] uppercase tracking-[0.28em] text-cyan-300/66">Artifacts / Results</div>
             <div className="hud-scrollbar mt-3 max-h-full flex-1 space-y-2 overflow-auto pr-1 text-[0.75rem] leading-5 text-cyan-100/74">
-              {manifestLines.concat(resultLines).length ? (
-                manifestLines.concat(resultLines).map((line, index) => (
+              {artifactLines.length ? (
+                artifactLines.map((line, index) => (
                   <div key={`${line}:${index}`} className="overflow-hidden break-words rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2">
                     {line}
                   </div>
                 ))
               ) : (
-                <div className="rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2">No output manifest or result payloads have been recorded for this node yet.</div>
+                <div className="flex min-h-28 items-center justify-center rounded-2xl border border-cyan-300/8 bg-slate-950/66 px-3 py-2 text-center font-mono text-[0.72rem] italic text-cyan-200/48">
+                  // No artifacts generated
+                </div>
               )}
               {state.error ? <div className="rounded-2xl border border-rose-300/16 bg-rose-400/8 px-3 py-2 text-rose-100/82">{state.error}</div> : null}
             </div>

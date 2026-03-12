@@ -4,6 +4,7 @@ import { ExecutionNarrativePanel } from '../dashboard/ExecutionNarrativePanel'
 import { SwarmPulsePanel } from '../dashboard/SwarmPulsePanel'
 import { useHudStore } from '../../store/matrixStore'
 import { NodeInspector } from '../workspace/NodeInspector'
+import { PromptWindow } from '../workspace/PromptWindow'
 import { TelemetryDock, TelemetryQuickPills } from './TelemetryDock'
 import { HudWindowManager } from './HudWindowManager'
 
@@ -25,15 +26,14 @@ export function HudLayer({ workspaceRef }: HudLayerProps) {
         <div className="hud-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
           <div className="flex flex-col gap-4">
             <TelemetryDock workspaceRef={workspaceRef} />
+            <PromptWindow workspaceRef={workspaceRef} />
             <NodeInspector workspaceRef={workspaceRef} />
             <ExecutionNarrativePanel workspaceRef={workspaceRef} />
             <SwarmPulsePanel workspaceRef={workspaceRef} />
           </div>
         </div>
 
-        <div className="border-t border-cyan-300/10 p-4">
-          <HudWindowManager />
-        </div>
+        <HudWindowManager />
       </aside>
     )
   }
@@ -41,6 +41,7 @@ export function HudLayer({ workspaceRef }: HudLayerProps) {
   return (
     <>
       <TelemetryDock workspaceRef={workspaceRef} />
+      <PromptWindow workspaceRef={workspaceRef} />
       <NodeInspector workspaceRef={workspaceRef} />
       <ExecutionNarrativePanel workspaceRef={workspaceRef} />
       <SwarmPulsePanel workspaceRef={workspaceRef} />

@@ -27,14 +27,14 @@ const LANE_LABELS: Record<LaneKey, string> = {
 }
 
 const STATUS_TONES: Record<string, string> = {
-  completed: 'border-cyan-300/35 bg-cyan-400/10 text-cyan-100',
+  completed: 'border-cyan-200/46 bg-cyan-400/18 text-cyan-50 shadow-[0_0_18px_rgba(34,211,238,0.16)]',
   running: 'border-violet-300/55 bg-violet-400/14 text-violet-100',
   starting: 'border-violet-300/55 bg-violet-400/14 text-violet-100',
   failed: 'border-rose-300/35 bg-rose-400/14 text-rose-100',
   degraded: 'border-amber-200/35 bg-amber-300/12 text-amber-50',
   queued: 'border-cyan-400/18 bg-cyan-400/6 text-cyan-200',
   pending: 'border-cyan-400/18 bg-cyan-400/6 text-cyan-200',
-  cancelled: 'border-slate-400/18 bg-slate-500/8 text-slate-200',
+  cancelled: 'border-rose-950/80 bg-rose-950/42 text-rose-100/84',
 }
 
 const KIND_FRAMES: Record<CanvasNodeRole, string> = {
@@ -87,6 +87,8 @@ export function buildExecutionNodeViewModel(
   const grouped = splitPorts(data.ports ?? [])
   const activeGlow = ['running', 'starting'].includes(status) || isOptimisticRunning
     ? 'processing-glow ring-1 ring-cyan-300/42 shadow-[0_0_44px_rgba(34,211,238,0.2)]'
+    : status === 'completed'
+      ? 'ring-1 ring-cyan-300/24 shadow-[0_0_32px_rgba(34,211,238,0.14)]'
     : isNodeSelected
       ? 'ring-1 ring-cyan-300/40 shadow-[0_0_32px_rgba(34,211,238,0.16)]'
       : ''
@@ -102,7 +104,7 @@ export function buildExecutionNodeViewModel(
     outputs: grouped.outputs,
     showPorts: data.kind !== 'trigger',
     frameClassName: [
-      'relative h-full overflow-hidden rounded-[1.35rem] border p-4 text-cyan-50 shadow-[0_20px_60px_rgba(0,0,0,0.42)] transition-[width,height,box-shadow,border-color,transform] duration-300',
+      'relative h-full overflow-hidden rounded-[1.35rem] border p-4 text-cyan-50 shadow-[0_28px_85px_rgba(0,0,0,0.5),0_0_0_1px_rgba(103,232,249,0.04)] transition-[width,height,box-shadow,border-color,transform] duration-300',
       KIND_FRAMES[data.kind],
       isExecutionSelected ? 'border-cyan-300/30' : '',
       activeGlow,
