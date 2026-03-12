@@ -35,6 +35,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
   const reconnectTimer = useRef<number | null>(null)
   const frameRef = useRef<number | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
+  const sessionRef = useRef(0)
   const queuedEventsRef = useRef<JournalEvent[]>([])
   const pendingBootstrapRef = useRef<BridgeBootstrapPayload | null>(null)
   const pendingTelemetryRef = useRef<BridgeTelemetryPayload | null>(null)
@@ -44,6 +45,8 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
     let disposed = false
     let attempt = 0
     let queuedCommandCount = countQueuedCommands()
+    const sessionId = sessionRef.current + 1
+    sessionRef.current = sessionId
 
     const scheduleFlush = () => {
       if (frameRef.current !== null) {
@@ -118,7 +121,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
     }
 
     const connect = () => {
-      if (disposed) {
+      if (disposed || sessionRef.current !== sessionId) {
         return
       }
 
@@ -126,17 +129,28 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         return
       }
 
+      if (reconnectTimer.current !== null) {
+        window.clearTimeout(reconnectTimer.current)
+        reconnectTimer.current = null
+      }
+
       useTransportStore.getState().setConnectionState('connecting')
       const socket = new WebSocket(url)
       socketRef.current = socket
 
       socket.addEventListener('open', () => {
+        if (disposed || sessionRef.current !== sessionId || socketRef.current !== socket) {
+          return
+        }
         attempt = 0
         useTransportStore.getState().setConnectionState('online')
         drainCommandQueue()
       })
 
       socket.addEventListener('message', (messageEvent) => {
+        if (disposed || sessionRef.current !== sessionId || socketRef.current !== socket) {
+          return
+        }
         try {
           const parsed = JSON.parse(String(messageEvent.data)) as BridgeMessage<
             BridgeBootstrapPayload | BridgeTelemetryPayload | BridgeCommandAck | JournalEvent
@@ -166,18 +180,26 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
       })
 
       socket.addEventListener('close', () => {
-        if (disposed) {
+        if (socketRef.current === socket) {
+          socketRef.current = null
+        }
+        if (disposed || sessionRef.current !== sessionId) {
           return
         }
-        socketRef.current = null
         useTransportStore.getState().setConnectionState('offline')
         useTransportStore.getState().requeueInflightCommands()
         const delay = Math.min(4000, 250 * 2 ** attempt)
         attempt += 1
-        reconnectTimer.current = window.setTimeout(connect, delay)
+        reconnectTimer.current = window.setTimeout(() => {
+          reconnectTimer.current = null
+          connect()
+        }, delay)
       })
 
       socket.addEventListener('error', () => {
+        if (disposed || sessionRef.current !== sessionId || socketRef.current !== socket) {
+          return
+        }
         if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
           socket.close()
         }
@@ -200,14 +222,23 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
 
     return () => {
       disposed = true
+      if (sessionRef.current === sessionId) {
+        sessionRef.current += 1
+      }
       unsubscribe()
       if (reconnectTimer.current !== null) {
         window.clearTimeout(reconnectTimer.current)
+        reconnectTimer.current = null
       }
       if (frameRef.current !== null) {
         window.cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
       }
-      socketRef.current?.close()
+      const socket = socketRef.current
+      socketRef.current = null
+      if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) {
+        socket.close()
+      }
     }
   }, [url])
 }

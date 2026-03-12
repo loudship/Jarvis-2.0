@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useEffectEvent, useMemo } from 'react'
 import { ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react'
 
 import { executionNodeTypes } from './ExecutionNode'
@@ -45,6 +45,9 @@ function WorkspaceCanvasInner() {
   const layoutMode = useCanvasStore((state) => state.layoutMode)
   const layoutStatus = useCanvasStore((state) => state.layoutStatus)
   const { fitView } = useReactFlow()
+  const fitCanvasToView = useEffectEvent(() => {
+    fitView({ duration: 420, maxZoom: 1.08, padding: 0.22 })
+  })
 
   const executionOptions = useMemo(
     () => orderedProjectionIds.map((projectionId) => projections[projectionId]).filter(Boolean),
@@ -56,10 +59,10 @@ function WorkspaceCanvasInner() {
       return
     }
     const frame = window.requestAnimationFrame(() => {
-      fitView({ duration: 420, maxZoom: 1.08, padding: 0.22 })
+      fitCanvasToView()
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [fitView, layoutRevision, nodes.length])
+  }, [layoutRevision, nodes.length])
 
   return (
     <div className="relative h-full overflow-hidden rounded-[1.75rem] border border-cyan-300/10 bg-black/70">

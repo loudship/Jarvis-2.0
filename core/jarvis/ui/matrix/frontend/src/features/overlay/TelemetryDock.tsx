@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+
 import {
   selectIsSafeBudgetBreached,
   selectIsSystemRamHigh,
@@ -87,7 +89,8 @@ function EnvelopeCard({
 
 function SignalCard({ emergency }: { emergency: boolean }) {
   const hardware = useOverlayStore((state) => state.hardware)
-  const recentEvents = useOverlayStore((state) => state.systemEvents.slice(-4).reverse())
+  const systemEvents = useOverlayStore((state) => state.systemEvents)
+  const recentEvents = useMemo(() => systemEvents.slice(-4).reverse(), [systemEvents])
 
   return (
     <section
