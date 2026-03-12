@@ -11,6 +11,12 @@ import {
 } from '../../store/matrixStore'
 import { HudWindow } from './HudWindow'
 
+type TelemetryPanelId = 'hardware' | 'signals'
+
+function joinClasses(...classNames: Array<string | false | null | undefined>): string {
+  return classNames.filter(Boolean).join(' ')
+}
+
 function formatGb(valueMb: number): string {
   return `${(Math.max(0, valueMb) / 1024).toFixed(1)} GB`
 }
@@ -154,6 +160,48 @@ function SignalsPanel() {
   )
 }
 
+export function TelemetryQuickPills({ className }: { className?: string }) {
+  const isSafeBudgetBreached = useOverlayStore(selectIsSafeBudgetBreached)
+  const isSystemRamHigh = useOverlayStore(selectIsSystemRamHigh)
+  const isWatchdogEmergency = useOverlayStore(selectIsWatchdogEmergency)
+  const vramRatio = useOverlayStore(selectVramUsageRatio)
+  const ramRatio = useOverlayStore(selectRamUsageRatio)
+  const setActivePanel = useOverlayStore((state) => state.setActivePanel)
+  const bringToFront = useHudStore((state) => state.bringToFront)
+  const setOpen = useHudStore((state) => state.setOpen)
+  const setMinimized = useHudStore((state) => state.setMinimized)
+
+  const openTelemetryPanel = (panel: TelemetryPanelId) => {
+    setActivePanel(panel)
+    setOpen('telemetry', true)
+    setMinimized('telemetry', false)
+    bringToFront('telemetry')
+  }
+
+  return (
+    <div className={joinClasses('flex flex-wrap gap-2', className)}>
+      <DockPill
+        label="VRAM"
+        value={isWatchdogEmergency ? 'Reflex' : isSafeBudgetBreached ? 'Budget' : formatPercent(vramRatio)}
+        accent={isWatchdogEmergency ? 'bg-rose-300' : isSafeBudgetBreached ? 'bg-violet-300' : 'bg-cyan-300'}
+        onClick={() => openTelemetryPanel('hardware')}
+      />
+      <DockPill
+        label="RAM"
+        value={isSystemRamHigh ? 'High' : formatPercent(ramRatio)}
+        accent={isSystemRamHigh ? 'bg-amber-200' : 'bg-cyan-200'}
+        onClick={() => openTelemetryPanel('hardware')}
+      />
+      <DockPill
+        label="Reflex"
+        value={isWatchdogEmergency ? 'Emergency' : 'Stable'}
+        accent={isWatchdogEmergency ? 'bg-rose-300' : 'bg-violet-300'}
+        onClick={() => openTelemetryPanel('signals')}
+      />
+    </div>
+  )
+}
+
 type TelemetryDockProps = {
   workspaceRef: RefObject<HTMLDivElement | null>
 }
@@ -168,6 +216,7 @@ export function TelemetryDock({ workspaceRef }: TelemetryDockProps) {
   const vramRatio = useOverlayStore(selectVramUsageRatio)
   const ramRatio = useOverlayStore(selectRamUsageRatio)
   const bringToFront = useHudStore((state) => state.bringToFront)
+  const isCompactMode = useHudStore((state) => state.isCompactMode)
   const setOpen = useHudStore((state) => state.setOpen)
   const setMinimized = useHudStore((state) => state.setMinimized)
 
@@ -188,43 +237,11 @@ export function TelemetryDock({ workspaceRef }: TelemetryDockProps) {
 
   return (
     <>
-      <aside className="pointer-events-none absolute right-4 top-4 z-30 flex w-[22rem] flex-col items-end gap-3">
-      <div className="pointer-events-auto flex flex-wrap justify-end gap-2">
-        <DockPill
-          label="VRAM"
-          value={isWatchdogEmergency ? 'Reflex' : isSafeBudgetBreached ? 'Budget' : formatPercent(vramRatio)}
-          accent={isWatchdogEmergency ? 'bg-rose-300' : isSafeBudgetBreached ? 'bg-violet-300' : 'bg-cyan-300'}
-          onClick={() => {
-            setActivePanel('hardware')
-            setOpen('telemetry', true)
-            setMinimized('telemetry', false)
-            bringToFront('telemetry')
-          }}
-        />
-        <DockPill
-          label="RAM"
-          value={isSystemRamHigh ? 'High' : formatPercent(ramRatio)}
-          accent={isSystemRamHigh ? 'bg-amber-200' : 'bg-cyan-200'}
-          onClick={() => {
-            setActivePanel('hardware')
-            setOpen('telemetry', true)
-            setMinimized('telemetry', false)
-            bringToFront('telemetry')
-          }}
-        />
-        <DockPill
-          label="Reflex"
-          value={isWatchdogEmergency ? 'Emergency' : 'Stable'}
-          accent={isWatchdogEmergency ? 'bg-rose-300' : 'bg-violet-300'}
-          onClick={() => {
-            setActivePanel('signals')
-            setOpen('telemetry', true)
-            setMinimized('telemetry', false)
-            bringToFront('telemetry')
-          }}
-        />
-      </div>
-      </aside>
+      {!isCompactMode ? (
+        <aside className="pointer-events-none absolute right-4 top-4 z-30 flex w-[22rem] flex-col items-end gap-3">
+          <TelemetryQuickPills className="pointer-events-auto justify-end" />
+        </aside>
+      ) : null}
 
       <HudWindow
         panelId="telemetry"

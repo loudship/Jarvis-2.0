@@ -17,8 +17,10 @@ export type HudPanelState = {
 
 type HudState = {
   maxZIndex: number
+  isCompactMode: boolean
   panels: Record<HudPanelId, HudPanelState>
   bringToFront: (panelId: HudPanelId) => void
+  setCompactMode: (isCompactMode: boolean) => void
   setOpen: (panelId: HudPanelId, open: boolean) => void
   setMinimized: (panelId: HudPanelId, minimized: boolean) => void
   setPosition: (panelId: HudPanelId, position: { x: number; y: number }) => void
@@ -27,6 +29,7 @@ type HudState = {
 }
 
 export const HUD_PANEL_ORDER: HudPanelId[] = ['telemetry', 'inspector', 'narrative', 'swarm']
+export const HUD_COMPACT_BREAKPOINT = 1024
 
 export const HUD_PANEL_LABELS: Record<HudPanelId, string> = {
   telemetry: 'Telemetry',
@@ -116,6 +119,7 @@ export const useHudStore = create<HudState>()(
   persist(
     (set) => ({
       maxZIndex: DEFAULT_MAX_Z_INDEX,
+      isCompactMode: false,
       panels: defaultPanels(),
       bringToFront: (panelId) =>
         set((state) => {
@@ -133,6 +137,8 @@ export const useHudStore = create<HudState>()(
             },
           }
         }),
+      setCompactMode: (isCompactMode) =>
+        set((state) => (state.isCompactMode === isCompactMode ? state : { isCompactMode })),
       setOpen: (panelId, open) =>
         set((state) => ({
           panels: {
@@ -203,6 +209,7 @@ export const useHudStore = create<HudState>()(
           ...currentState,
           ...incoming,
           maxZIndex: clampNumber(incoming?.maxZIndex ?? currentState.maxZIndex, DEFAULT_MAX_Z_INDEX),
+          isCompactMode: currentState.isCompactMode,
           panels: nextPanels,
         }
       },

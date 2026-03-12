@@ -29,6 +29,7 @@ export function HudWindow({
   bodyClassName,
   children,
 }: HudWindowProps) {
+  const isCompactMode = useHudStore((state) => state.isCompactMode)
   const panel = useHudStore((state) => state.panels[panelId])
   const bringToFront = useHudStore((state) => state.bringToFront)
   const setOpen = useHudStore((state) => state.setOpen)
@@ -41,7 +42,7 @@ export function HudWindow({
   const resizeIdleTimeoutRef = useRef<number | null>(null)
   const isResizingRef = useRef(false)
   const [draftSize, setDraftSize] = useState({ width: panel.width, height: panel.height })
-  const { isDragging, headerProps } = useHudDrag({ panelId, workspaceRef, windowRef })
+  const { isDragging, headerProps } = useHudDrag({ enabled: !isCompactMode, panelId, workspaceRef, windowRef })
   const isVisible = panel.open && !panel.minimized
 
   const syncDraftSize = useCallback((size: { width: number; height: number }) => {
@@ -85,7 +86,24 @@ export function HudWindow({
   }, [panel.height, panel.width, syncDraftSize])
 
   useEffect(() => {
+    if (!isCompactMode) {
+      return
+    }
+
+    if (resizeIdleTimeoutRef.current) {
+      window.clearTimeout(resizeIdleTimeoutRef.current)
+      resizeIdleTimeoutRef.current = null
+    }
+
+    isResizingRef.current = false
+  }, [isCompactMode])
+
+  useEffect(() => {
     if (!isVisible) {
+      return
+    }
+
+    if (isCompactMode) {
       return
     }
 
@@ -142,10 +160,14 @@ export function HudWindow({
       workspaceObserver.disconnect()
       windowObserver.disconnect()
     }
-  }, [isVisible, panel.x, panel.y, panelId, scheduleDraftCommit, setPosition, syncDraftSize, workspaceRef])
+  }, [isCompactMode, isVisible, panel.x, panel.y, panelId, scheduleDraftCommit, setPosition, syncDraftSize, workspaceRef])
 
   useEffect(() => {
     if (!isVisible) {
+      return
+    }
+
+    if (isCompactMode) {
       return
     }
 
@@ -162,7 +184,7 @@ export function HudWindow({
       window.removeEventListener('pointerup', handlePointerUp, true)
       window.removeEventListener('pointercancel', handlePointerUp, true)
     }
-  }, [commitDraftSize, isVisible])
+  }, [commitDraftSize, isCompactMode, isVisible])
 
   useEffect(
     () => () => {
@@ -180,24 +202,36 @@ export function HudWindow({
   return (
     <section
       ref={windowRef}
-      onMouseDown={() => bringToFront(panelId)}
+      onMouseDown={!isCompactMode ? () => bringToFront(panelId) : undefined}
       className={joinClasses(
-        'hud-window pointer-events-auto absolute flex flex-col rounded-[1.6rem] border border-cyan-300/16 bg-[linear-gradient(180deg,rgba(2,6,23,0.94),rgba(2,12,18,0.9))] text-cyan-50 shadow-[0_30px_80px_rgba(0,0,0,0.46)] backdrop-blur-2xl',
+        'hud-window pointer-events-auto flex flex-col rounded-[1.6rem] border border-cyan-300/16 bg-[linear-gradient(180deg,rgba(2,6,23,0.94),rgba(2,12,18,0.9))] text-cyan-50 shadow-[0_30px_80px_rgba(0,0,0,0.46)] backdrop-blur-2xl',
+        isCompactMode ? 'hud-window--compact relative w-full max-w-full self-stretch' : 'absolute',
         isDragging && 'hud-window-dragging',
       )}
-      style={{
-        left: panel.x,
-        top: panel.y,
-        width: draftSize.width,
-        height: draftSize.height,
-        minWidth: panel.minWidth,
-        minHeight: panel.minHeight,
-        zIndex: panel.zIndex,
-      }}
+      style={
+        isCompactMode
+          ? {
+              width: '100%',
+              height: panel.height,
+              minHeight: panel.minHeight,
+            }
+          : {
+              left: panel.x,
+              top: panel.y,
+              width: draftSize.width,
+              height: draftSize.height,
+              minWidth: panel.minWidth,
+              minHeight: panel.minHeight,
+              zIndex: panel.zIndex,
+            }
+      }
     >
       <header
         {...headerProps}
-        className="hud-window-header flex w-full min-h-[5.25rem] items-start justify-between gap-4 border-b border-cyan-300/10 bg-black/18 px-5 py-4"
+        className={joinClasses(
+          'hud-window-header flex w-full min-h-[5.25rem] items-start justify-between gap-4 border-b border-cyan-300/10 bg-black/18 px-5 py-4',
+          isCompactMode && 'hud-window-header--static',
+        )}
       >
         <div className="min-w-0 flex-1">
           <div className="font-mono text-[0.62rem] uppercase tracking-[0.34em] text-cyan-300/72">{eyebrow}</div>

@@ -62,10 +62,20 @@
     overflow: hidden;
   }
 
+  .hud-window--compact {
+    resize: none;
+  }
+
   .hud-window-header {
     cursor: grab;
     user-select: none;
     touch-action: none;
+  }
+
+  .hud-window-header--static {
+    cursor: default;
+    user-select: auto;
+    touch-action: auto;
   }
 
   .hud-window-dragging .hud-window-header {

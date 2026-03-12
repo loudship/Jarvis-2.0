@@ -2,7 +2,12 @@ import { useEffect } from 'react'
 
 import { HUD_PANEL_LABELS, HUD_PANEL_ORDER, useHudStore } from '../../store/matrixStore'
 
+function joinClasses(...classNames: Array<string | false | null | undefined>): string {
+  return classNames.filter(Boolean).join(' ')
+}
+
 export function HudWindowManager() {
+  const isCompactMode = useHudStore((state) => state.isCompactMode)
   const panels = useHudStore((state) => state.panels)
   const bringToFront = useHudStore((state) => state.bringToFront)
   const setOpen = useHudStore((state) => state.setOpen)
@@ -24,8 +29,17 @@ export function HudWindowManager() {
   }, [resetLayout])
 
   return (
-    <div className="pointer-events-none absolute bottom-5 right-24 z-20 flex items-end gap-2">
-      <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2 rounded-[1.2rem] border border-cyan-300/12 bg-slate-950/82 px-3 py-2 backdrop-blur-xl">
+    <div
+      className={joinClasses(
+        isCompactMode ? 'flex w-full' : 'pointer-events-none absolute bottom-5 left-5 right-5 z-20 flex justify-end',
+      )}
+    >
+      <div
+        className={joinClasses(
+          'pointer-events-auto flex flex-wrap items-center gap-2 rounded-[1.2rem] border border-cyan-300/12 bg-slate-950/82 px-3 py-2 backdrop-blur-xl',
+          isCompactMode ? 'w-full justify-start' : 'max-w-full justify-end',
+        )}
+      >
         {HUD_PANEL_ORDER.map((panelId) => {
           const panel = panels[panelId]
           const isVisible = panel.open && !panel.minimized

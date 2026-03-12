@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef } from 'react'
 import { ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react'
 
 import { executionNodeTypes } from './ExecutionNode'
@@ -31,6 +31,9 @@ function CanvasToolbar() {
 
 function WorkspaceCanvasInner() {
   useCanvasLayout()
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const resizeFrameRef = useRef<number | null>(null)
+  const lastContainerSizeRef = useRef({ width: 0, height: 0 })
 
   const activeProjection = useCanvasStore(selectActiveProjection)
   const projections = useCanvasStore((state) => state.projections)
@@ -49,8 +52,8 @@ function WorkspaceCanvasInner() {
   const setHudOpen = useHudStore((state) => state.setOpen)
   const setHudMinimized = useHudStore((state) => state.setMinimized)
   const { fitView } = useReactFlow()
-  const fitCanvasToView = useEffectEvent(() => {
-    fitView({ duration: 420, maxZoom: 1.08, padding: 0.22 })
+  const fitCanvasToView = useEffectEvent((duration = 420) => {
+    fitView({ duration, maxZoom: 1.08, padding: 0.22 })
   })
 
   const executionOptions = useMemo(
@@ -68,8 +71,60 @@ function WorkspaceCanvasInner() {
     return () => window.cancelAnimationFrame(frame)
   }, [layoutRevision, nodes.length])
 
+  useEffect(() => {
+    const containerElement = containerRef.current
+    if (!containerElement || !nodes.length) {
+      return
+    }
+
+    lastContainerSizeRef.current = {
+      width: Math.round(containerElement.clientWidth),
+      height: Math.round(containerElement.clientHeight),
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) {
+        return
+      }
+
+      const width = Math.round(entry.contentRect.width)
+      const height = Math.round(entry.contentRect.height)
+      if (!width || !height) {
+        return
+      }
+
+      const lastSize = lastContainerSizeRef.current
+      if (width === lastSize.width && height === lastSize.height) {
+        return
+      }
+
+      lastContainerSizeRef.current = { width, height }
+
+      if (resizeFrameRef.current) {
+        window.cancelAnimationFrame(resizeFrameRef.current)
+      }
+
+      resizeFrameRef.current = window.requestAnimationFrame(() => {
+        resizeFrameRef.current = null
+        fitCanvasToView(500)
+      })
+    })
+
+    observer.observe(containerElement)
+
+    return () => {
+      observer.disconnect()
+
+      if (resizeFrameRef.current) {
+        window.cancelAnimationFrame(resizeFrameRef.current)
+        resizeFrameRef.current = null
+      }
+    }
+  }, [nodes.length])
+
   return (
-    <div className="relative h-full overflow-hidden rounded-[1.75rem] border border-cyan-300/10 bg-black/70">
+    <div ref={containerRef} className="relative h-full overflow-hidden rounded-[1.75rem] border border-cyan-300/10 bg-black/70">
       <CanvasBackdrop />
 
       <div className="absolute left-5 top-5 z-20 flex max-w-[calc(100%-8rem)] flex-wrap items-center gap-3">

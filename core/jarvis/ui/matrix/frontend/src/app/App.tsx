@@ -2,8 +2,9 @@ import { useRef } from 'react'
 
 import { WorkspaceCanvas } from '../features/workspace/WorkspaceCanvas'
 import { HudLayer } from '../features/overlay/HudLayer'
+import { useViewportCompactMode } from '../hooks/useViewportCompactMode'
+import { useHudStore, useTransportStore } from '../store/matrixStore'
 import { useUmbStream } from '../hooks/useUmbStream'
-import { useTransportStore } from '../store/matrixStore'
 
 function describeConnection(state: string): string {
   if (state === 'online') {
@@ -15,12 +16,19 @@ function describeConnection(state: string): string {
   return 'UMB Link Offline'
 }
 
+function joinClasses(...classNames: Array<string | false | null | undefined>): string {
+  return classNames.filter(Boolean).join(' ')
+}
+
 export function App() {
   useUmbStream()
+  useViewportCompactMode()
+
   const workspaceRef = useRef<HTMLDivElement | null>(null)
 
   const connectionState = useTransportStore((state) => state.connectionState)
   const bufferedEventCount = useTransportStore((state) => state.bufferedEventCount)
+  const isCompactMode = useHudStore((state) => state.isCompactMode)
 
   return (
     <div className="h-screen overflow-hidden bg-black font-body text-cyan-100">
@@ -46,8 +54,13 @@ export function App() {
               </div>
             </header>
 
-            <div ref={workspaceRef} className="relative min-h-0 flex-1">
-              <WorkspaceCanvas />
+            <div
+              ref={workspaceRef}
+              className={joinClasses('relative min-h-0 flex-1', isCompactMode && 'flex items-stretch gap-4')}
+            >
+              <div className={joinClasses('min-h-0', isCompactMode ? 'flex-1' : 'h-full')}>
+                <WorkspaceCanvas />
+              </div>
               <HudLayer workspaceRef={workspaceRef} />
             </div>
           </div>

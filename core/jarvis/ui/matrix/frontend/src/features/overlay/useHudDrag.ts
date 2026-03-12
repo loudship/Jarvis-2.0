@@ -4,6 +4,7 @@ import { useHudStore, type HudPanelId } from '../../store/matrixStore'
 import { clampHudPosition, readElementSize, readWorkspaceSize } from './hudGeometry'
 
 type UseHudDragOptions = {
+  enabled?: boolean
   panelId: HudPanelId
   workspaceRef: RefObject<HTMLDivElement | null>
   windowRef: RefObject<HTMLElement | null>
@@ -17,7 +18,7 @@ type DragSnapshot = {
   startY: number
 }
 
-export function useHudDrag({ panelId, workspaceRef, windowRef }: UseHudDragOptions) {
+export function useHudDrag({ enabled = true, panelId, workspaceRef, windowRef }: UseHudDragOptions) {
   const panel = useHudStore((state) => state.panels[panelId])
   const bringToFront = useHudStore((state) => state.bringToFront)
   const setPosition = useHudStore((state) => state.setPosition)
@@ -25,6 +26,10 @@ export function useHudDrag({ panelId, workspaceRef, windowRef }: UseHudDragOptio
   const dragSnapshotRef = useRef<DragSnapshot | null>(null)
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!enabled) {
+      return
+    }
+
     if (event.button !== 0) {
       return
     }
@@ -52,7 +57,7 @@ export function useHudDrag({ panelId, workspaceRef, windowRef }: UseHudDragOptio
   }
 
   useEffect(() => {
-    if (!isDragging) {
+    if (!enabled || !isDragging) {
       return
     }
 
@@ -93,7 +98,16 @@ export function useHudDrag({ panelId, workspaceRef, windowRef }: UseHudDragOptio
       window.removeEventListener('pointerup', stopDragging)
       window.removeEventListener('pointercancel', stopDragging)
     }
-  }, [isDragging, panelId, setPosition, windowRef, workspaceRef])
+  }, [enabled, isDragging, panelId, setPosition, windowRef, workspaceRef])
+
+  useEffect(() => {
+    if (enabled || !isDragging) {
+      return
+    }
+
+    dragSnapshotRef.current = null
+    setIsDragging(false)
+  }, [enabled, isDragging])
 
   return {
     isDragging,
