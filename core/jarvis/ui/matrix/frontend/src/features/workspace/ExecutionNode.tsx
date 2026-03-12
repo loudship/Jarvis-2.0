@@ -1,4 +1,6 @@
+import { memo, useMemo } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
+import { useShallow } from 'zustand/react/shallow'
 
 import { selectExecutionNodeRuntime, useCanvasStore, useExecutionStore } from '../../store/matrixStore'
 import type { CanvasNodeRole, LaneKey, PipelinePort } from '../../types/bridge'
@@ -82,8 +84,12 @@ function PortColumn({
   )
 }
 
-export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) {
-  const runtime = useExecutionStore(selectExecutionNodeRuntime(data.executionId, data.nodeId))
+function ExecutionNodeComponent({ data, selected }: NodeProps<ExecutionFlowNode>) {
+  const runtimeSelector = useMemo(
+    () => selectExecutionNodeRuntime(data.executionId, data.nodeId),
+    [data.executionId, data.nodeId],
+  )
+  const runtime = useExecutionStore(useShallow(runtimeSelector))
   const isExecutionSelected = useCanvasStore((state) => state.selectedProjectionId === data.executionId)
   const viewModel = buildExecutionNodeViewModel(data, runtime, isExecutionSelected, selected)
 
@@ -125,6 +131,8 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
     </div>
   )
 }
+
+export const ExecutionNode = memo(ExecutionNodeComponent)
 
 export const executionNodeTypes = {
   executionNode: ExecutionNode,

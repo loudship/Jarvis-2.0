@@ -10,6 +10,9 @@ function describeConnection(state: string): string {
   if (state === 'online') {
     return 'UMB Stream Live'
   }
+  if (state === 'reconnecting') {
+    return 'UMB Stream Reconnecting'
+  }
   if (state === 'connecting') {
     return 'Linking To Memory Bus'
   }

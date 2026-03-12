@@ -19,7 +19,7 @@ export function ExecutionNarrativePanel() {
   )
 
   return (
-    <div className="rounded-[1.5rem] border border-cyan-300/12 bg-slate-950/82 p-5 shadow-[0_20px_60px_rgba(0,0,0,0.35)] backdrop-blur-xl">
+    <div className="rounded-[1.5rem] border border-cyan-300/12 bg-slate-950/82 p-5 backdrop-blur-xl">
       <div className="flex items-center justify-between gap-4">
         <div>
           <div className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-300/72">Execution Narrative</div>

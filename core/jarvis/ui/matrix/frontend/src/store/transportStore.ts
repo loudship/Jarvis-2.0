@@ -2,6 +2,8 @@ import { create } from 'zustand'
 
 import type { BridgeCommand, BridgeCommandAck, ConnectionState } from '../types/bridge'
 
+type ConnectMode = 'initial' | 'reconnect'
+
 export type QueuedBridgeCommand = {
   commandId: string
   payload: BridgeCommand
@@ -16,8 +18,13 @@ type TransportState = {
   bootstrapReady: boolean
   bufferedEventCount: number
   lastSequenceId: number
+  reconnectAttempt: number
+  reconnectScheduledAt: number | null
   commands: QueuedBridgeCommand[]
-  setConnectionState: (state: ConnectionState) => void
+  beginConnecting: (mode?: ConnectMode) => void
+  markOnline: () => void
+  scheduleReconnect: (attempt: number, delayMs: number) => void
+  markOffline: () => void
   noteBootstrap: () => void
   noteBufferedEvents: (count: number) => void
   noteFlush: (processedCount: number, lastSequenceId: number) => void
@@ -36,8 +43,30 @@ export const useTransportStore = create<TransportState>((set) => ({
   bootstrapReady: false,
   bufferedEventCount: 0,
   lastSequenceId: 0,
+  reconnectAttempt: 0,
+  reconnectScheduledAt: null,
   commands: [],
-  setConnectionState: (connectionState) => set({ connectionState }),
+  beginConnecting: (mode = 'initial') =>
+    set({
+      connectionState: mode === 'reconnect' ? 'reconnecting' : 'connecting',
+    }),
+  markOnline: () =>
+    set({
+      connectionState: 'online',
+      reconnectAttempt: 0,
+      reconnectScheduledAt: null,
+    }),
+  scheduleReconnect: (reconnectAttempt, delayMs) =>
+    set({
+      connectionState: 'reconnecting',
+      reconnectAttempt: Math.max(1, Number(reconnectAttempt) || 1),
+      reconnectScheduledAt: Date.now() + Math.max(0, Number(delayMs) || 0),
+    }),
+  markOffline: () =>
+    set({
+      connectionState: 'offline',
+      reconnectScheduledAt: null,
+    }),
   noteBootstrap: () => set({ bootstrapReady: true }),
   noteBufferedEvents: (count) =>
     set((state) => ({
@@ -105,10 +134,16 @@ export const useTransportStore = create<TransportState>((set) => ({
       bootstrapReady: false,
       bufferedEventCount: 0,
       lastSequenceId: 0,
+      reconnectAttempt: 0,
+      reconnectScheduledAt: null,
       commands: state.commands.filter((command) => command.status === 'ack'),
     })),
 }))
 
 export function selectQueuedCommands(state: TransportState): QueuedBridgeCommand[] {
   return state.commands.filter((command) => command.status === 'queued')
+}
+
+export function selectIsReconnecting(state: TransportState): boolean {
+  return state.connectionState === 'reconnecting'
 }

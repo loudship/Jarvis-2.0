@@ -23,4 +23,4 @@ export {
   selectVramUsageRatio,
 } from './overlayStore'
 export type { HardwareEnvelope, OverlayPanel } from './overlayStore'
-export { useTransportStore } from './transportStore'
+export { useTransportStore, selectIsReconnecting } from './transportStore'

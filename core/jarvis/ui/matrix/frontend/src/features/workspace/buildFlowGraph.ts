@@ -103,7 +103,7 @@ export function buildFlowGraph(
         targetHandle: edge.targetHandle,
         animated: isActive,
         className: isActive
-          ? 'stroke-violet-400/70 stroke-[1.7px] drop-shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+          ? 'stroke-violet-400/70 stroke-[1.7px] transition-colors duration-200 ease-out'
           : 'stroke-cyan-300/42 stroke-[1.4px]',
       })
     }

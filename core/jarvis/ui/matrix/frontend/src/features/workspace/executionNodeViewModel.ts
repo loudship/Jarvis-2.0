@@ -85,9 +85,9 @@ export function buildExecutionNodeViewModel(
   const summary = String(('summary' in runtime ? runtime.summary : '') || '')
   const grouped = splitPorts(data.ports ?? [])
   const activeGlow = ['running', 'starting'].includes(status)
-    ? 'ring-1 ring-violet-300/40 shadow-[0_0_44px_rgba(139,92,246,0.18)]'
+    ? 'ring-1 ring-violet-300/42 border-violet-300/24'
     : isNodeSelected
-      ? 'ring-1 ring-cyan-300/40 shadow-[0_0_32px_rgba(34,211,238,0.16)]'
+      ? 'ring-1 ring-cyan-300/42 border-cyan-300/24'
       : ''
 
   return {
@@ -101,7 +101,7 @@ export function buildExecutionNodeViewModel(
     outputs: grouped.outputs,
     showPorts: data.kind !== 'trigger',
     frameClassName: [
-      'relative overflow-hidden rounded-[1.35rem] border p-4 text-cyan-50 shadow-[0_20px_60px_rgba(0,0,0,0.42)] transition-transform duration-300',
+      'relative overflow-hidden rounded-[1.35rem] border p-4 text-cyan-50 transform-gpu will-change-transform transition-[transform,border-color,background-color] duration-200 ease-out',
       KIND_FRAMES[data.kind],
       isExecutionSelected ? 'border-cyan-300/30' : '',
       activeGlow,

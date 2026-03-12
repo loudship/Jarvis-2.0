@@ -2,8 +2,8 @@ import { useEffect, useRef } from 'react'
 
 import type {
   BridgeBootstrapPayload,
+  BridgeInboundMessage,
   BridgeCommandAck,
-  BridgeMessage,
   BridgeTelemetryPayload,
   JournalEvent,
 } from '../types/bridge'
@@ -11,6 +11,9 @@ import { useCanvasStore, useExecutionStore, useOverlayStore, useTransportStore }
 
 const DEFAULT_BRIDGE_URL = import.meta.env.VITE_UMB_WS_URL ?? 'ws://127.0.0.1:8765'
 const FRAME_CHUNK_SIZE = 48
+const RECONNECT_BASE_DELAY_MS = 300
+const RECONNECT_MAX_DELAY_MS = 8000
+const RECONNECT_JITTER_RATIO = 0.18
 
 function isExecutionEvent(event: JournalEvent): boolean {
   return (
@@ -25,6 +28,29 @@ function isExecutionEvent(event: JournalEvent): boolean {
   )
 }
 
+function parseBridgeMessage(raw: string): BridgeInboundMessage | null {
+  const parsed = JSON.parse(raw) as { type?: unknown; payload?: unknown }
+  if (typeof parsed.type !== 'string' || !('payload' in parsed)) {
+    return null
+  }
+
+  switch (parsed.type) {
+    case 'bridge.bootstrap':
+    case 'bridge.command.ack':
+    case 'bridge.telemetry':
+    case 'journal.event':
+      return parsed as BridgeInboundMessage
+    default:
+      return null
+  }
+}
+
+function getReconnectDelayMs(attempt: number): number {
+  const backoff = Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * 2 ** Math.max(0, attempt))
+  const jitter = Math.round(backoff * RECONNECT_JITTER_RATIO * Math.random())
+  return Math.min(RECONNECT_MAX_DELAY_MS, backoff + jitter)
+}
+
 export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
   const reconnectTimer = useRef<number | null>(null)
   const frameRef = useRef<number | null>(null)
@@ -36,7 +62,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
 
   useEffect(() => {
     let disposed = false
-    let attempt = 0
+    let reconnectAttempt = 0
 
     const scheduleFlush = () => {
       if (frameRef.current !== null) {
@@ -101,13 +127,25 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
           useTransportStore.getState().markCommandSent(command.commandId)
         }
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'WebSocket command dispatch failed.'
-        for (const command of useTransportStore.getState().commands.filter((item) => item.status === 'sent')) {
-          useTransportStore.getState().failCommand(command.commandId, message)
-        }
+        void error
+        socket.close()
       } finally {
         drainingCommandsRef.current = false
       }
+    }
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer.current !== null) {
+        return
+      }
+
+      const delay = getReconnectDelayMs(reconnectAttempt)
+      reconnectAttempt += 1
+      useTransportStore.getState().scheduleReconnect(reconnectAttempt, delay)
+      reconnectTimer.current = window.setTimeout(() => {
+        reconnectTimer.current = null
+        connect()
+      }, delay)
     }
 
     const connect = () => {
@@ -115,21 +153,28 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
         return
       }
 
-      useTransportStore.getState().setConnectionState('connecting')
+      useTransportStore.getState().beginConnecting(reconnectAttempt > 0 ? 'reconnect' : 'initial')
       const socket = new WebSocket(url)
       socketRef.current = socket
 
       socket.addEventListener('open', () => {
-        attempt = 0
-        useTransportStore.getState().setConnectionState('online')
+        if (socketRef.current !== socket) {
+          return
+        }
+        reconnectAttempt = 0
+        useTransportStore.getState().markOnline()
         drainCommandQueue()
       })
 
       socket.addEventListener('message', (messageEvent) => {
+        if (socketRef.current !== socket) {
+          return
+        }
         try {
-          const parsed = JSON.parse(String(messageEvent.data)) as BridgeMessage<
-            BridgeBootstrapPayload | BridgeTelemetryPayload | BridgeCommandAck | JournalEvent
-          >
+          const parsed = parseBridgeMessage(String(messageEvent.data))
+          if (!parsed) {
+            return
+          }
           if (parsed.type === 'bridge.bootstrap') {
             pendingBootstrapRef.current = parsed.payload as BridgeBootstrapPayload
             scheduleFlush()
@@ -150,23 +195,28 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
             useTransportStore.getState().acknowledgeCommand(parsed.payload as BridgeCommandAck)
           }
         } catch (_error) {
-          useTransportStore.getState().setConnectionState('offline')
+          return
         }
       })
 
       socket.addEventListener('close', () => {
+        if (socketRef.current !== socket) {
+          return
+        }
         if (disposed) {
+          socketRef.current = null
+          useTransportStore.getState().markOffline()
           return
         }
         socketRef.current = null
-        useTransportStore.getState().setConnectionState('offline')
         useTransportStore.getState().requeueInflightCommands()
-        const delay = Math.min(4000, 250 * 2 ** attempt)
-        attempt += 1
-        reconnectTimer.current = window.setTimeout(connect, delay)
+        scheduleReconnect()
       })
 
       socket.addEventListener('error', () => {
+        if (socketRef.current !== socket) {
+          return
+        }
         socket.close()
       })
     }
@@ -186,6 +236,7 @@ export function useUmbStream(url: string = DEFAULT_BRIDGE_URL): void {
       if (frameRef.current !== null) {
         window.cancelAnimationFrame(frameRef.current)
       }
+      useTransportStore.getState().markOffline()
       socketRef.current?.close()
     }
   }, [url])

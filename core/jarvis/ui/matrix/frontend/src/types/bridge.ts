@@ -1,4 +1,4 @@
-export type ConnectionState = 'connecting' | 'online' | 'offline'
+export type ConnectionState = 'connecting' | 'online' | 'offline' | 'reconnecting'
 
 export type JsonValue =
   | string
@@ -126,6 +126,28 @@ export interface BridgeMessage<T = unknown> {
   type: string
   payload: T
 }
+
+export interface BridgeBootstrapMessage extends BridgeMessage<BridgeBootstrapPayload> {
+  type: 'bridge.bootstrap'
+}
+
+export interface BridgeTelemetryMessage extends BridgeMessage<BridgeTelemetryPayload> {
+  type: 'bridge.telemetry'
+}
+
+export interface BridgeCommandAckMessage extends BridgeMessage<BridgeCommandAck> {
+  type: 'bridge.command.ack'
+}
+
+export interface BridgeJournalEventMessage extends BridgeMessage<JournalEvent> {
+  type: 'journal.event'
+}
+
+export type BridgeInboundMessage =
+  | BridgeBootstrapMessage
+  | BridgeTelemetryMessage
+  | BridgeCommandAckMessage
+  | BridgeJournalEventMessage
 
 export type BridgeCommandAction = 'PAUSE_EXECUTION' | 'MANUAL_TRIGGER' | 'CANCEL_EXECUTION'
 

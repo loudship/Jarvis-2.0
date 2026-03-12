@@ -46,7 +46,6 @@ function enqueueTransportCommand(enqueue: (payload: BridgeCommand) => void, payl
 
 export function NodeInspector() {
   const selectedNode = useCanvasStore((state) => state.selectedNode)
-  const projections = useCanvasStore((state) => state.projections)
   const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
   const enqueueCommand = useTransportStore((state) => state.enqueueCommand)
   const selector = useMemo(
@@ -57,7 +56,14 @@ export function NodeInspector() {
     [selectedNode],
   )
 
-  const projection = selectedNode ? projections[selectedNode.executionId] : undefined
+  const projectionSelector = useMemo(
+    () =>
+      selectedNode
+        ? (state: ReturnType<typeof useCanvasStore.getState>) => state.projections[selectedNode.executionId]
+        : (_state: ReturnType<typeof useCanvasStore.getState>) => undefined,
+    [selectedNode],
+  )
+  const projection = useCanvasStore(projectionSelector)
   const projectionNode = projection?.nodes.find((node) => node.id === selectedNode?.nodeId)
   const state = useExecutionStore(selector)
   const selectedExecutionId = selectedNode?.executionId ?? ''
@@ -90,7 +96,7 @@ export function NodeInspector() {
   return (
     <aside
       className={[
-        'pointer-events-auto absolute bottom-28 right-4 top-20 z-30 w-[23rem] rounded-[1.55rem] border border-cyan-300/12 bg-[linear-gradient(180deg,rgba(3,7,18,0.96),rgba(2,10,16,0.94))] p-4 backdrop-blur-2xl transition duration-300',
+        'pointer-events-auto absolute bottom-28 right-4 top-20 z-30 w-[23rem] rounded-[1.55rem] border border-cyan-300/12 bg-[linear-gradient(180deg,rgba(3,7,18,0.96),rgba(2,10,16,0.94))] p-4 transform-gpu backdrop-blur-2xl transition-transform transition-opacity duration-200 ease-out will-change-transform',
         open ? 'translate-x-0 opacity-100' : 'translate-x-[120%] opacity-0',
       ].join(' ')}
     >
@@ -107,7 +113,7 @@ export function NodeInspector() {
             <button
               type="button"
               onClick={clearSelectedNode}
-              className="rounded-full border border-cyan-300/12 bg-black/35 px-3 py-1.5 font-mono text-[0.62rem] uppercase tracking-[0.22em] text-cyan-200/72 transition hover:border-cyan-300/28 hover:bg-cyan-400/8"
+              className="rounded-full border border-cyan-300/12 bg-black/35 px-3 py-1.5 font-mono text-[0.62rem] uppercase tracking-[0.22em] text-cyan-200/72 transition-colors duration-200 ease-out hover:border-cyan-300/28 hover:bg-cyan-400/8"
             >
               Close
             </button>
@@ -174,7 +180,7 @@ export function NodeInspector() {
                   source: 'matrix_frontend',
                 })
               }
-              className="rounded-2xl border border-cyan-300/16 bg-cyan-400/8 px-3 py-2 font-mono text-[0.65rem] uppercase tracking-[0.22em] text-cyan-50 transition hover:border-cyan-300/30"
+              className="rounded-2xl border border-cyan-300/16 bg-cyan-400/8 px-3 py-2 font-mono text-[0.65rem] uppercase tracking-[0.22em] text-cyan-50 transition-colors duration-200 ease-out hover:border-cyan-300/30"
             >
               Pause
             </button>
@@ -190,7 +196,7 @@ export function NodeInspector() {
                   source: 'matrix_frontend',
                 })
               }
-              className="rounded-2xl border border-rose-300/18 bg-rose-400/8 px-3 py-2 font-mono text-[0.65rem] uppercase tracking-[0.22em] text-rose-50 transition hover:border-rose-300/30"
+              className="rounded-2xl border border-rose-300/18 bg-rose-400/8 px-3 py-2 font-mono text-[0.65rem] uppercase tracking-[0.22em] text-rose-50 transition-colors duration-200 ease-out hover:border-rose-300/30"
             >
               Cancel
             </button>
@@ -207,7 +213,7 @@ export function NodeInspector() {
                     })
                   : undefined
               }
-              className="rounded-2xl border border-violet-300/18 bg-violet-400/8 px-3 py-2 font-mono text-[0.65rem] uppercase tracking-[0.22em] text-violet-50 transition enabled:hover:border-violet-300/30 disabled:cursor-not-allowed disabled:opacity-45"
+              className="rounded-2xl border border-violet-300/18 bg-violet-400/8 px-3 py-2 font-mono text-[0.65rem] uppercase tracking-[0.22em] text-violet-50 transition-colors duration-200 ease-out enabled:hover:border-violet-300/30 disabled:cursor-not-allowed disabled:opacity-45"
             >
               Trigger
             </button>
