@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 
 import { useHudStore, type HudPanelId } from '../../store/matrixStore'
 import { clampHudPosition, readElementSize, readWorkspaceSize } from './hudGeometry'
@@ -36,8 +36,53 @@ export function HudWindow({
   const setPosition = useHudStore((state) => state.setPosition)
   const setSize = useHudStore((state) => state.setSize)
   const windowRef = useRef<HTMLElement | null>(null)
+  const panelSizeRef = useRef({ width: panel.width, height: panel.height })
+  const draftSizeRef = useRef({ width: panel.width, height: panel.height })
+  const resizeIdleTimeoutRef = useRef<number | null>(null)
+  const isResizingRef = useRef(false)
+  const [draftSize, setDraftSize] = useState({ width: panel.width, height: panel.height })
   const { isDragging, headerProps } = useHudDrag({ panelId, workspaceRef, windowRef })
   const isVisible = panel.open && !panel.minimized
+
+  const syncDraftSize = useCallback((size: { width: number; height: number }) => {
+    draftSizeRef.current = size
+    setDraftSize((current) => (current.width === size.width && current.height === size.height ? current : size))
+  }, [])
+
+  const commitDraftSize = useCallback(() => {
+    if (resizeIdleTimeoutRef.current) {
+      window.clearTimeout(resizeIdleTimeoutRef.current)
+      resizeIdleTimeoutRef.current = null
+    }
+
+    isResizingRef.current = false
+    const nextSize = draftSizeRef.current
+    const currentSize = panelSizeRef.current
+    if (nextSize.width !== currentSize.width || nextSize.height !== currentSize.height) {
+      setSize(panelId, nextSize)
+    }
+  }, [panelId, setSize])
+
+  const scheduleDraftCommit = useCallback(() => {
+    if (resizeIdleTimeoutRef.current) {
+      window.clearTimeout(resizeIdleTimeoutRef.current)
+    }
+
+    resizeIdleTimeoutRef.current = window.setTimeout(() => {
+      commitDraftSize()
+    }, 120)
+  }, [commitDraftSize])
+
+  const stopPanelDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    event.stopPropagation()
+  }
+
+  useEffect(() => {
+    panelSizeRef.current = { width: panel.width, height: panel.height }
+    if (!isResizingRef.current) {
+      syncDraftSize(panelSizeRef.current)
+    }
+  }, [panel.height, panel.width, syncDraftSize])
 
   useEffect(() => {
     if (!isVisible) {
@@ -81,8 +126,10 @@ export function HudWindow({
 
       const width = Math.round(entry.contentRect.width)
       const height = Math.round(entry.contentRect.height)
-      if (width > 0 && height > 0 && (width !== panel.width || height !== panel.height)) {
-        setSize(panelId, { width, height })
+      if (width > 0 && height > 0 && (width !== draftSizeRef.current.width || height !== draftSizeRef.current.height)) {
+        isResizingRef.current = true
+        syncDraftSize({ width, height })
+        scheduleDraftCommit()
       }
 
       clampWindowIntoWorkspace()
@@ -95,7 +142,36 @@ export function HudWindow({
       workspaceObserver.disconnect()
       windowObserver.disconnect()
     }
-  }, [isVisible, panel.height, panel.width, panel.x, panel.y, panelId, setPosition, setSize, workspaceRef])
+  }, [isVisible, panel.x, panel.y, panelId, scheduleDraftCommit, setPosition, syncDraftSize, workspaceRef])
+
+  useEffect(() => {
+    if (!isVisible) {
+      return
+    }
+
+    const handlePointerUp = () => {
+      if (isResizingRef.current) {
+        commitDraftSize()
+      }
+    }
+
+    window.addEventListener('pointerup', handlePointerUp, true)
+    window.addEventListener('pointercancel', handlePointerUp, true)
+
+    return () => {
+      window.removeEventListener('pointerup', handlePointerUp, true)
+      window.removeEventListener('pointercancel', handlePointerUp, true)
+    }
+  }, [commitDraftSize, isVisible])
+
+  useEffect(
+    () => () => {
+      if (resizeIdleTimeoutRef.current) {
+        window.clearTimeout(resizeIdleTimeoutRef.current)
+      }
+    },
+    [],
+  )
 
   if (!isVisible) {
     return null
@@ -112,8 +188,8 @@ export function HudWindow({
       style={{
         left: panel.x,
         top: panel.y,
-        width: panel.width,
-        height: panel.height,
+        width: draftSize.width,
+        height: draftSize.height,
         minWidth: panel.minWidth,
         minHeight: panel.minHeight,
         zIndex: panel.zIndex,
@@ -121,9 +197,9 @@ export function HudWindow({
     >
       <header
         {...headerProps}
-        className="hud-window-header flex items-start justify-between gap-4 border-b border-cyan-300/10 px-4 py-3"
+        className="hud-window-header flex w-full min-h-[5.25rem] items-start justify-between gap-4 border-b border-cyan-300/10 bg-black/18 px-5 py-4"
       >
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="font-mono text-[0.62rem] uppercase tracking-[0.34em] text-cyan-300/72">{eyebrow}</div>
           <div className="mt-2 truncate text-sm font-semibold text-cyan-50">{title}</div>
           {subtitle ? <div className="mt-1 text-[0.72rem] leading-5 text-cyan-100/62">{subtitle}</div> : null}
@@ -131,13 +207,14 @@ export function HudWindow({
 
         <div className="flex shrink-0 items-center gap-2">
           {headerActions ? (
-            <div className="flex items-center gap-2" data-no-drag="true">
+            <div className="flex items-center gap-2" data-no-drag="true" onPointerDown={stopPanelDrag}>
               {headerActions}
             </div>
           ) : null}
           <button
             type="button"
             data-no-drag="true"
+            onPointerDown={stopPanelDrag}
             onClick={() => setMinimized(panelId, true)}
             className="matrix-window-control matrix-window-control--minimize rounded-full border border-cyan-300/12 bg-black/30 px-3 py-1.5 font-mono text-[0.68rem] uppercase tracking-[0.24em] text-cyan-200/78 transition"
           >
@@ -146,6 +223,7 @@ export function HudWindow({
           <button
             type="button"
             data-no-drag="true"
+            onPointerDown={stopPanelDrag}
             onClick={() => setOpen(panelId, false)}
             className="matrix-window-control matrix-window-control--close rounded-full border border-cyan-300/12 bg-black/30 px-3 py-1.5 font-mono text-[0.68rem] uppercase tracking-[0.24em] text-cyan-200/78 transition"
           >

@@ -109,7 +109,7 @@ export function ExecutionNode({ data, selected }: NodeProps<ExecutionFlowNode>) 
       <PortRail ports={viewModel.outputs} side="right" />
 
       <div className="relative flex h-full flex-col">
-        <div className="node-drag-handle mb-4 flex items-start justify-between gap-3">
+        <div className="node-drag-handle mb-4 flex w-full items-start justify-between gap-3 rounded-2xl bg-slate-950/34 px-3 py-3">
           <div>
             <div className="font-mono text-[0.68rem] uppercase tracking-[0.34em] text-cyan-300/72">{viewModel.eyebrow}</div>
             <div className="mt-1 text-base font-semibold tracking-[0.03em] text-cyan-50">{viewModel.title}</div>
