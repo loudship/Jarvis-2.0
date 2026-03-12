@@ -24,6 +24,7 @@ DEFAULT_HIGH_FOCUS_EXECUTABLES = frozenset(
     {"code.exe", "codium.exe", "devenv.exe", "pycharm64.exe", "idea64.exe", "unrealeditor.exe", "unrealengine.exe", "uefn.exe"}
 )
 DEFAULT_HIGH_FOCUS_TOKENS = ("unreal", "visual studio", "jetbrains", "code")
+DEFAULT_IDLE_MONITOR_POLL_S = 1.0
 
 
 class _SafeFormatDict(dict):
@@ -76,20 +77,36 @@ class AnticipatoryEngine:
         self._lock = threading.RLock()
         self._queue: "queue.Queue[dict[str, Any] | None]" = queue.Queue()
         self._thread: threading.Thread | None = None
+        self._journal_subscription: Any | None = None
+        self._idle_monitor_thread: threading.Thread | None = None
+        self._idle_monitor_stop = threading.Event()
         self._active = False
         self._rule_state = {
-            str(rule["rule_id"]): {"inflight": False, "paused": False, "active_execution_id": "", "last_triggered_at": 0.0, "last_trigger_key": ""}
+            str(rule["rule_id"]): {
+                "inflight": False,
+                "paused": False,
+                "cancel_requested": "",
+                "active_execution_id": "",
+                "last_triggered_at": 0.0,
+                "last_trigger_key": "",
+            }
             for rule in self._rules
         }
         self._active_executions: dict[str, dict[str, Any]] = {}
+        self._idle_thresholds = self._idle_trigger_thresholds()
+        self._last_user_activity_at = float(self._time_fn())
+        self._idle_active = False
+        self._last_idle_threshold_index = -1
         if context_source is not None and hasattr(context_source, "subscribe"):
             context_source.subscribe(self._handle_foreground_change)
 
     def start(self) -> None:
         with self._lock:
+            self._active = True
+            self._ensure_live_signal_subscription_locked()
+            self._ensure_idle_monitor_locked()
             if self._thread is not None and self._thread.is_alive():
                 return
-            self._active = True
             self._thread = threading.Thread(target=self._run, daemon=True, name="Anticipatory_Engine")
             self._thread.start()
 
@@ -97,9 +114,22 @@ class AnticipatoryEngine:
         with self._lock:
             self._active = False
             thread = self._thread
+            idle_thread = self._idle_monitor_thread
+            journal_subscription = self._journal_subscription
+            self._thread = None
+            self._idle_monitor_thread = None
+            self._journal_subscription = None
+        self._idle_monitor_stop.set()
         self._queue.put(None)
         if thread is not None and thread.is_alive():
             thread.join(timeout=max(0.1, float(timeout_s)))
+        if idle_thread is not None and idle_thread.is_alive():
+            idle_thread.join(timeout=max(0.1, float(timeout_s)))
+        if journal_subscription is not None and hasattr(umb, "unsubscribe_journal"):
+            try:
+                umb.unsubscribe_journal(journal_subscription)
+            except Exception:
+                logger.debug("Anticipatory engine journal unsubscribe fault.", exc_info=True)
 
     def pause_rule(self, rule_id: str) -> bool:
         normalized = str(rule_id or "").strip()
@@ -122,6 +152,23 @@ class AnticipatoryEngine:
                 return False
             state["paused"] = False
         return True
+
+    def cancel_rule(self, rule_id: str, reason: str = "cancelled") -> bool:
+        normalized = str(rule_id or "").strip()
+        if not normalized:
+            return False
+        with self._lock:
+            state = self._rule_state.get(normalized)
+            if state is None:
+                return False
+            execution_id = str(state.get("active_execution_id") or "").strip()
+            inflight = bool(state.get("inflight"))
+            if inflight and not execution_id:
+                state["cancel_requested"] = str(reason or "cancelled")
+                return True
+        if execution_id:
+            return bool(self.cancel_execution(execution_id, reason=reason))
+        return False
 
     def trigger_rule(self, rule_id: str, trigger_payload: Mapping[str, Any] | None = None) -> bool:
         normalized = str(rule_id or "").strip()
@@ -260,6 +307,154 @@ class AnticipatoryEngine:
             sample=sample,
         )
 
+    def _ensure_live_signal_subscription_locked(self) -> None:
+        if self._journal_subscription is not None or not hasattr(umb, "subscribe_journal"):
+            return
+        try:
+            self._journal_subscription = umb.subscribe_journal(self._handle_live_signal_event)
+        except Exception:
+            logger.debug("Anticipatory engine could not subscribe to live journal events.", exc_info=True)
+            self._journal_subscription = None
+
+    def _ensure_idle_monitor_locked(self) -> None:
+        if not self._idle_thresholds:
+            return
+        if self._idle_monitor_thread is not None and self._idle_monitor_thread.is_alive():
+            return
+        self._idle_monitor_stop.clear()
+        self._idle_monitor_thread = threading.Thread(
+            target=self._idle_monitor_loop,
+            daemon=True,
+            name="Anticipatory_IdleMonitor",
+        )
+        self._idle_monitor_thread.start()
+
+    def _idle_monitor_loop(self) -> None:
+        while not self._idle_monitor_stop.wait(DEFAULT_IDLE_MONITOR_POLL_S):
+            try:
+                self._dispatch_idle_thresholds()
+            except Exception:
+                logger.debug("Anticipatory idle monitor fault.", exc_info=True)
+
+    def _handle_live_signal_event(self, event: Mapping[str, Any]) -> None:
+        if not isinstance(event, Mapping):
+            return
+        event_type = str(event.get("event_type") or "").strip()
+        payload = event.get("payload")
+        payload_dict = dict(payload) if isinstance(payload, Mapping) else {}
+        event_timestamp = float(event.get("created_at") or payload_dict.get("timestamp") or self._time_fn())
+
+        if event_type == "USER_TYPING":
+            self._record_user_activity(event_timestamp)
+            return
+        if event_type == "IDLE":
+            self._mark_idle_state(event_timestamp)
+            self._dispatch_idle_thresholds()
+            return
+        if event_type == "glm.wddm.sampled":
+            self._handle_watchdog_sample(payload_dict)
+            return
+        if event_type == "VRAM_ARBITER_ALERT":
+            self._handle_watchdog_sample(payload_dict, fallback_reason="watchdog_risk_shift")
+            return
+        if self._is_foreground_signal(event_type, payload_dict):
+            context = self._coerce_foreground_context(payload_dict)
+            if context is not None:
+                self._handle_foreground_change(context)
+
+    def _record_user_activity(self, timestamp: float) -> None:
+        with self._lock:
+            self._last_user_activity_at = max(float(timestamp or 0.0), float(self._last_user_activity_at or 0.0))
+            self._idle_active = False
+            self._last_idle_threshold_index = -1
+
+    def _mark_idle_state(self, timestamp: float) -> None:
+        with self._lock:
+            self._idle_active = True
+            if float(self._last_user_activity_at or 0.0) <= 0.0:
+                self._last_user_activity_at = float(timestamp or self._time_fn())
+
+    def _dispatch_idle_thresholds(self) -> bool:
+        with self._lock:
+            if not self._idle_active or not self._idle_thresholds:
+                return False
+            idle_seconds = max(0.0, float(self._time_fn()) - float(self._last_user_activity_at or 0.0))
+            crossed_index = -1
+            for index, threshold in enumerate(self._idle_thresholds):
+                if idle_seconds >= threshold:
+                    crossed_index = index
+            if crossed_index <= self._last_idle_threshold_index:
+                return False
+            thresholds = self._idle_thresholds[self._last_idle_threshold_index + 1 : crossed_index + 1]
+            self._last_idle_threshold_index = crossed_index
+
+        matched = False
+        for threshold in thresholds:
+            matched = self.handle_idle_state(max(float(threshold), idle_seconds)) or matched
+        return matched
+
+    def _handle_watchdog_sample(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        fallback_reason: str = "watchdog_shared_vram",
+    ) -> None:
+        sample = dict(payload or {})
+        non_jarvis_vram_mb = int(sample.get("non_jarvis_vram_mb", 0) or 0)
+        if non_jarvis_vram_mb > 0:
+            self.handle_watchdog_pressure(
+                non_jarvis_vram_mb=non_jarvis_vram_mb,
+                reason=str(sample.get("reason") or fallback_reason),
+                sample=sample,
+            )
+            return
+
+        local_usage_mb = int(sample.get("local_usage_mb", sample.get("usage_mb", 0)) or 0)
+        jarvis_usage_mb = int(sample.get("jarvis_vram_mb", sample.get("current_allocated_mb", 0)) or 0)
+        if local_usage_mb <= 0:
+            return
+        self.handle_watchdog_signal(
+            local_usage_mb=local_usage_mb,
+            jarvis_usage_mb=jarvis_usage_mb,
+            reason=str(sample.get("reason") or fallback_reason),
+            sample=sample,
+        )
+
+    @staticmethod
+    def _is_foreground_signal(event_type: str, payload: Mapping[str, Any]) -> bool:
+        normalized = str(event_type or "").strip().lower()
+        if not normalized.startswith("os."):
+            return False
+        if not any(token in normalized for token in ("foreground", "context", "window")):
+            return False
+        return bool(payload.get("exe_name") or payload.get("exe_path") or payload.get("window_title"))
+
+    def _coerce_foreground_context(self, payload: Mapping[str, Any]) -> ForegroundAppContext | None:
+        exe_name = str(payload.get("exe_name") or "").strip()
+        exe_path = str(payload.get("exe_path") or "").strip()
+        window_title = str(payload.get("window_title") or "").strip()
+        if not exe_name and not exe_path and not window_title:
+            return None
+        return ForegroundAppContext(
+            hwnd=int(payload.get("hwnd", 0) or 0),
+            pid=int(payload.get("pid", 0) or 0),
+            exe_path=exe_path,
+            exe_name=exe_name or Path(exe_path).name.lower(),
+            window_title=window_title,
+            profile=str(payload.get("profile") or ""),
+            heavy_3d=bool(payload.get("heavy_3d", False)),
+            detected_at=float(payload.get("detected_at") or payload.get("timestamp") or self._time_fn()),
+        )
+
+    def _idle_trigger_thresholds(self) -> tuple[float, ...]:
+        thresholds = {
+            float(trigger.get("idle_seconds_gte", 0.0) or 0.0)
+            for rule in self._rules
+            for trigger in rule["triggers"]
+            if str(trigger.get("kind") or "") == "idle_duration"
+        }
+        return tuple(sorted(threshold for threshold in thresholds if threshold > 0.0))
+
     def _run(self) -> None:
         while True:
             item = self._queue.get()
@@ -317,7 +512,17 @@ class AnticipatoryEngine:
         with self._lock:
             if not self._active:
                 return False
-            state = self._rule_state.setdefault(rule_id, {"inflight": False, "paused": False, "active_execution_id": "", "last_triggered_at": 0.0, "last_trigger_key": ""})
+            state = self._rule_state.setdefault(
+                rule_id,
+                {
+                    "inflight": False,
+                    "paused": False,
+                    "cancel_requested": "",
+                    "active_execution_id": "",
+                    "last_triggered_at": 0.0,
+                    "last_trigger_key": "",
+                },
+            )
             if bool(state.get("paused")):
                 self._emit_skip(rule, payload, "manually_paused")
                 return False
@@ -330,6 +535,7 @@ class AnticipatoryEngine:
                 self._emit_skip(rule, payload, "debounced")
                 return False
             state["inflight"] = True
+            state["cancel_requested"] = ""
             state["last_triggered_at"] = now
             state["last_trigger_key"] = trigger_key
         return True
@@ -338,8 +544,19 @@ class AnticipatoryEngine:
         if not rule_id:
             return
         with self._lock:
-            state = self._rule_state.setdefault(rule_id, {"inflight": False, "paused": False, "active_execution_id": "", "last_triggered_at": 0.0, "last_trigger_key": ""})
+            state = self._rule_state.setdefault(
+                rule_id,
+                {
+                    "inflight": False,
+                    "paused": False,
+                    "cancel_requested": "",
+                    "active_execution_id": "",
+                    "last_triggered_at": 0.0,
+                    "last_trigger_key": "",
+                },
+            )
             state["inflight"] = False
+            state["cancel_requested"] = ""
             state["active_execution_id"] = ""
 
     def _emit_skip(self, rule: Mapping[str, Any], payload: Mapping[str, Any], reason: str) -> None:
@@ -363,18 +580,28 @@ class AnticipatoryEngine:
             payload={"rule_id": str(rule.get("rule_id") or ""), "reason": str(reason), "trigger_payload": dict(payload)},
         )
 
+    def _raise_if_rule_cancelled(self, rule_id: str) -> None:
+        if not rule_id:
+            return
+        with self._lock:
+            state = dict(self._rule_state.get(rule_id) or {})
+        reason = str(state.get("cancel_requested") or "").strip()
+        if reason:
+            raise AnticipatoryRuleCancelled(reason, execution_id=str(state.get("active_execution_id") or ""))
+
     def _execute_job(self, item: Mapping[str, Any]) -> None:
         rule = dict(item.get("rule") or {})
         payload = dict(item.get("trigger_payload") or {})
         request_id = str(item.get("request_id") or f"{rule.get('rule_id')}-{uuid4().hex[:12]}")
+        rule_id = str(rule.get("rule_id") or "")
         action_results: dict[str, dict[str, Any]] = {}
-        if str(rule.get("rule_id") or "") != "librarian_context_refresh":
+        if rule_id != "librarian_context_refresh":
             umb.append_journal_event(
                 stream="orchestration",
                 event_type=events.ORCH_RULE_TRIGGERED,
                 aggregate_id=request_id,
                 payload={
-                    "rule_id": str(rule.get("rule_id") or ""),
+                    "rule_id": rule_id,
                     "request_id": request_id,
                     "priority": str(rule.get("priority") or ""),
                     "trigger_payload": payload,
@@ -382,8 +609,10 @@ class AnticipatoryEngine:
             )
         try:
             for action in list(rule.get("actions") or []):
+                self._raise_if_rule_cancelled(rule_id)
                 action_id = str(action.get("action_id") or action.get("type") or uuid4().hex)
                 action_results[action_id] = self._execute_action(dict(action), rule, request_id, payload, action_results)
+            self._raise_if_rule_cancelled(rule_id)
             self._emit_completed(rule, request_id, payload, action_results)
         except AnticipatoryRuleCancelled as exc:
             self._emit_skip(rule, {**payload, "execution_id": exc.execution_id, "node_id": exc.node_id}, exc.reason)
@@ -524,7 +753,14 @@ class AnticipatoryEngine:
             }
             self._rule_state.setdefault(
                 str(rule.get("rule_id") or ""),
-                {"inflight": False, "paused": False, "active_execution_id": "", "last_triggered_at": 0.0, "last_trigger_key": ""},
+                {
+                    "inflight": False,
+                    "paused": False,
+                    "cancel_requested": "",
+                    "active_execution_id": "",
+                    "last_triggered_at": 0.0,
+                    "last_trigger_key": "",
+                },
             )["active_execution_id"] = execution_id
         try:
             result = dict(

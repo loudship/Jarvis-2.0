@@ -62,6 +62,12 @@ export function NodeInspector() {
   const state = useExecutionStore(selector)
   const selectedExecutionId = selectedNode?.executionId ?? ''
   const selectedNodeId = selectedNode?.nodeId ?? ''
+  const syntheticRuleId =
+    projection?.family === 'anticipatory_rule' && selectedExecutionId.startsWith('rule:')
+      ? selectedExecutionId.slice('rule:'.length)
+      : ''
+  const effectiveRuleId = String(state?.ruleId || syntheticRuleId).trim()
+  const scopedExecutionId = syntheticRuleId ? '' : selectedExecutionId
 
   const promptText = useMemo(() => {
     if (!state || state.ruleId !== 'lore_consistency_check') {
@@ -112,7 +118,7 @@ export function NodeInspector() {
             <div className="mt-2 space-y-1 text-sm text-cyan-100/78">
               <div>{selectedNode?.executionId}</div>
               <div>{projectionNode?.templateId ?? String(state.nodeRuntime.template_id || '')}</div>
-              <div>{String(state.ruleId || 'manual_pipeline')}</div>
+              <div>{effectiveRuleId || 'manual_pipeline'}</div>
             </div>
           </section>
 
@@ -161,8 +167,9 @@ export function NodeInspector() {
               onClick={() =>
                 enqueueTransportCommand(enqueueCommand, {
                   action: 'PAUSE_EXECUTION',
-                  execution_id: selectedExecutionId,
-                  node_id: selectedNodeId,
+                  execution_id: scopedExecutionId || undefined,
+                  rule_id: effectiveRuleId || undefined,
+                  node_id: scopedExecutionId ? selectedNodeId : undefined,
                   reason: 'user_paused',
                   source: 'matrix_frontend',
                 })
@@ -176,8 +183,9 @@ export function NodeInspector() {
               onClick={() =>
                 enqueueTransportCommand(enqueueCommand, {
                   action: 'CANCEL_EXECUTION',
-                  execution_id: selectedExecutionId,
-                  node_id: selectedNodeId,
+                  execution_id: scopedExecutionId || undefined,
+                  rule_id: effectiveRuleId || undefined,
+                  node_id: scopedExecutionId ? selectedNodeId : undefined,
                   reason: 'user_cancelled',
                   source: 'matrix_frontend',
                 })
@@ -188,12 +196,12 @@ export function NodeInspector() {
             </button>
             <button
               type="button"
-              disabled={!state.ruleId}
+              disabled={!effectiveRuleId}
               onClick={() =>
-                state.ruleId
+                effectiveRuleId
                   ? enqueueTransportCommand(enqueueCommand, {
                       action: 'MANUAL_TRIGGER',
-                      rule_id: state.ruleId,
+                      rule_id: effectiveRuleId,
                       trigger_payload: state.triggerPayload,
                       source: 'matrix_frontend',
                     })

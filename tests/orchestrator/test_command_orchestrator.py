@@ -19,6 +19,15 @@ class CommandOrchestratorTests(unittest.TestCase):
         self.assertIn("exec-77", message)
         cancel_active_execution.assert_called_once_with(execution_id="exec-77", reason="user_cancelled")
 
+    def test_pipeline_cancel_without_target_uses_active_execution(self) -> None:
+        orchestrator = CommandOrchestrator()
+        with mock.patch("core.jarvis.orchestrator.command_orchestrator.pipeline_orchestrator.cancel_active_execution", return_value=True) as cancel_active_execution:
+            success, message = orchestrator._dispatch("/pipeline_cancel", {})
+
+        self.assertTrue(success)
+        self.assertIn("active execution", message)
+        cancel_active_execution.assert_called_once_with(execution_id=None, reason="cancelled")
+
     def test_pipeline_pause_cancels_and_pauses_rule(self) -> None:
         orchestrator = CommandOrchestrator()
         engine = mock.Mock()
@@ -43,6 +52,42 @@ class CommandOrchestratorTests(unittest.TestCase):
         cancel_active_execution.assert_called_once_with(execution_id="exec-lore-1", reason="user_paused")
         engine.cancel_execution.assert_called_once_with("exec-lore-1", reason="user_paused")
         engine.pause_rule.assert_called_once_with("lore_consistency_check")
+
+    def test_pipeline_cancel_supports_rule_targets(self) -> None:
+        orchestrator = CommandOrchestrator()
+        engine = mock.Mock()
+        with mock.patch("core.jarvis.orchestrator.command_orchestrator.get_shared_anticipatory_engine", return_value=engine), mock.patch(
+            "core.jarvis.orchestrator.command_orchestrator.pipeline_orchestrator.cancel_active_execution",
+        ) as cancel_active_execution:
+            engine.cancel_rule.return_value = True
+            success, message = orchestrator._dispatch(
+                "/pipeline_cancel",
+                {"rule_id": "flux_lora_prewarming", "reason": "user_cancelled"},
+            )
+
+        self.assertTrue(success)
+        self.assertIn("flux_lora_prewarming", message)
+        cancel_active_execution.assert_not_called()
+        engine.cancel_rule.assert_called_once_with("flux_lora_prewarming", reason="user_cancelled")
+
+    def test_pipeline_pause_supports_rule_targets(self) -> None:
+        orchestrator = CommandOrchestrator()
+        engine = mock.Mock()
+        with mock.patch("core.jarvis.orchestrator.command_orchestrator.get_shared_anticipatory_engine", return_value=engine), mock.patch(
+            "core.jarvis.orchestrator.command_orchestrator.pipeline_orchestrator.cancel_active_execution",
+        ) as cancel_active_execution:
+            engine.cancel_rule.return_value = True
+            engine.pause_rule.return_value = True
+            success, message = orchestrator._dispatch(
+                "/pipeline_pause",
+                {"rule_id": "wddm_reflex_guard", "reason": "user_paused"},
+            )
+
+        self.assertTrue(success)
+        self.assertIn("wddm_reflex_guard", message)
+        cancel_active_execution.assert_not_called()
+        engine.cancel_rule.assert_called_once_with("wddm_reflex_guard", reason="user_paused")
+        engine.pause_rule.assert_called_once_with("wddm_reflex_guard")
 
     def test_rule_trigger_dispatches_to_shared_anticipatory_engine(self) -> None:
         orchestrator = CommandOrchestrator()

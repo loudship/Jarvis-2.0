@@ -105,7 +105,7 @@ class WorkerUmbTransport:
 
 
 def _persistent_worker_main(worker_id: str, request_queue, result_queue, event_queue, cancelled_requests) -> None:
-    from core.jarvis.orchestrator.node_worker import execute_node_payload
+    from core.jarvis.orchestrator.node_worker import run_node_process
 
     transport = WorkerUmbTransport(worker_id=worker_id, event_queue=event_queue)
     attach_worker_transport(transport)
@@ -190,13 +190,16 @@ def _persistent_worker_main(worker_id: str, request_queue, result_queue, event_q
                     ),
                 )
             )
-            payload = execute_node_payload(
+            local_result_queue: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
+            run_node_process(
+                local_result_queue,
                 execution_id=request.execution_id,
                 ui_session_id=request.ui_session_id,
                 node_payload=request.node_payload,
                 resolved_inputs=request.resolved_inputs,
                 cache_root=request.cache_root,
             )
+            payload = local_result_queue.get()
             result_queue.put(
                 WorkerExecutionResult(
                     request_id=request.request_id,

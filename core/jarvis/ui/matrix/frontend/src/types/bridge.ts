@@ -132,7 +132,8 @@ export type BridgeCommandAction = 'PAUSE_EXECUTION' | 'MANUAL_TRIGGER' | 'CANCEL
 export interface PauseExecutionCommand {
   command_id: string
   action: 'PAUSE_EXECUTION'
-  execution_id: string
+  execution_id?: string
+  rule_id?: string
   node_id?: string
   source: 'matrix_frontend'
   reason: string
@@ -149,7 +150,8 @@ export interface ManualTriggerCommand {
 export interface CancelExecutionCommand {
   command_id: string
   action: 'CANCEL_EXECUTION'
-  execution_id: string
+  execution_id?: string
+  rule_id?: string
   node_id?: string
   source: 'matrix_frontend'
   reason: string

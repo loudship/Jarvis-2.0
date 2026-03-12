@@ -61,6 +61,53 @@ class AnticipatoryEngineTests(unittest.TestCase):
             prompt_path.read_text(encoding="utf-8"),
         )
 
+    def test_live_idle_events_dispatch_threshold_crossing(self) -> None:
+        current_time = {"value": 100.0}
+        engine = AnticipatoryEngine(
+            worker_pool=mock.Mock(),
+            cache_root=tempfile.mkdtemp(prefix="jarvis-anticipatory-"),
+            time_fn=lambda: float(current_time["value"]),
+        )
+        engine.handle_idle_state = mock.Mock(return_value=True)
+
+        engine._handle_live_signal_event({"event_type": "USER_TYPING", "payload": {"timestamp": 100.0}})
+        engine._handle_live_signal_event({"event_type": "IDLE", "payload": {"timestamp": 101.2}})
+
+        current_time["value"] = 399.0
+        self.assertFalse(engine._dispatch_idle_thresholds())
+        current_time["value"] = 400.0
+        self.assertTrue(engine._dispatch_idle_thresholds())
+
+        engine.handle_idle_state.assert_called_once_with(300.0)
+
+    def test_live_watchdog_sample_routes_non_jarvis_pressure(self) -> None:
+        engine = AnticipatoryEngine(worker_pool=mock.Mock(), cache_root=tempfile.mkdtemp(prefix="jarvis-anticipatory-"))
+        engine.handle_watchdog_pressure = mock.Mock(return_value=True)
+
+        engine._handle_live_signal_event(
+            {
+                "event_type": "glm.wddm.sampled",
+                "payload": {
+                    "non_jarvis_vram_mb": 3072,
+                    "reason": "watchdog_shared_vram",
+                    "timestamp": 123.0,
+                },
+            }
+        )
+
+        engine.handle_watchdog_pressure.assert_called_once_with(
+            non_jarvis_vram_mb=3072,
+            reason="watchdog_shared_vram",
+            sample={"non_jarvis_vram_mb": 3072, "reason": "watchdog_shared_vram", "timestamp": 123.0},
+        )
+
+    def test_cancel_rule_marks_inflight_rule_without_execution(self) -> None:
+        engine = AnticipatoryEngine(worker_pool=mock.Mock(), cache_root=tempfile.mkdtemp(prefix="jarvis-anticipatory-"))
+        engine._rule_state["flux_lora_prewarming"]["inflight"] = True
+
+        self.assertTrue(engine.cancel_rule("flux_lora_prewarming", reason="user_cancelled"))
+        self.assertEqual("user_cancelled", engine._rule_state["flux_lora_prewarming"]["cancel_requested"])
+
 
 if __name__ == "__main__":
     unittest.main()
