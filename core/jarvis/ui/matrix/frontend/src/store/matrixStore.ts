@@ -23,4 +23,6 @@ export {
   selectVramUsageRatio,
 } from './overlayStore'
 export type { HardwareEnvelope, OverlayPanel } from './overlayStore'
+export { useHudStore, HUD_COMPACT_BREAKPOINT, HUD_PANEL_LABELS, HUD_PANEL_ORDER } from './hudStore'
+export type { HudPanelId, HudPanelState } from './hudStore'
 export { useTransportStore } from './transportStore'

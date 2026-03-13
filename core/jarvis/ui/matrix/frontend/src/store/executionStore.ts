@@ -8,6 +8,7 @@ import type {
   JsonObject,
   JsonValue,
   LaneKey,
+  NodeTemplateManifest,
   PipelineBlueprint,
   PipelineExecution,
   PipelineNodeRun,
@@ -59,6 +60,7 @@ export type ExecutionStoreState = {
   pipelineNodeRuns: Record<string, PipelineNodeRun>
   pipelineResults: Record<string, PipelineResult[]>
   syntheticExecutions: Record<string, SyntheticExecutionState>
+  nodeTemplates: Record<string, NodeTemplateManifest>
   topologyRevisions: Record<string, number>
   runtimeRevisions: Record<string, number>
   topologyKeys: Record<string, string>
@@ -85,9 +87,21 @@ const RULE_SYNTHETIC_TEMPLATES = {
     actionTitle: 'Emergency Host RAM Evict',
     templateId: 'glm_evict_all',
   },
+  system_diagnostic: {
+    executionId: 'rule:system_diagnostic',
+    title: 'System Diagnostic',
+    laneKey: 'hardware_reflex' as LaneKey,
+    triggerKind: 'manual' as TriggerKind,
+    actionNodeId: 'emit_diagnostic_signal',
+    actionTitle: 'Emit Telemetry Spike',
+    templateId: 'emit_journal_event',
+  },
 } as const
 
 const BOOT_EXECUTION_ID = 'system:boot_sequence'
+const EMPTY_NODE_RUNTIMES: ExecutionNodeRuntime[] = []
+const EMPTY_PIPELINE_RESULTS: PipelineResult[] = []
+const EMPTY_JSON_OBJECT: JsonObject = {}
 
 function withRuntimeRevision(runtimeRevisions: Record<string, number>, executionId: string): void {
   runtimeRevisions[executionId] = (runtimeRevisions[executionId] ?? 0) + 1
@@ -333,7 +347,7 @@ function sortNodeRuntimes(items: ExecutionNodeRuntime[]): ExecutionNodeRuntime[]
 function fallbackPipelineNodeRuntimes(state: ExecutionStoreState, executionId: string): ExecutionNodeRuntime[] {
   const execution = state.pipelineExecutions[executionId]
   if (!execution) {
-    return []
+    return EMPTY_NODE_RUNTIMES
   }
   const blueprint = coerceBlueprint(execution.blueprint) as PipelineBlueprint
   const nodes = blueprint.nodes ?? []
@@ -355,6 +369,7 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
   pipelineNodeRuns: {},
   pipelineResults: {},
   syntheticExecutions: {},
+  nodeTemplates: {},
   topologyRevisions: {},
   runtimeRevisions: {},
   topologyKeys: {},
@@ -372,6 +387,9 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
         accumulator[normalized.execution_id] = [...(accumulator[normalized.execution_id] ?? []), normalized]
         return accumulator
       }, {})
+      const nodeTemplates = Object.fromEntries(
+        (payload.node_templates ?? []).map((template) => [template.template_id, template]),
+      )
       const syntheticExecutions: Record<string, SyntheticExecutionState> = {}
 
       for (const event of payload.journal_events) {
@@ -411,6 +429,7 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
         pipelineNodeRuns,
         pipelineResults,
         syntheticExecutions,
+        nodeTemplates,
         topologyKeys,
         topologyRevisions,
         runtimeRevisions,
@@ -480,6 +499,14 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
             summary: String(event.payload.summary ?? ''),
             error: String(event.payload.error ?? ''),
             output_manifest: parseJsonValue(event.payload.output_manifest_json as string | undefined),
+            output: parseJsonValue(
+              (event.payload.output_json as string | undefined) ??
+                (event.payload.output as JsonValue | undefined),
+            ),
+            runtime: parseJsonValue(
+              (event.payload.runtime_json as string | undefined) ??
+                (event.payload.runtime as JsonValue | undefined),
+            ),
             started_at: Number(event.payload.started_at ?? 0) || null,
             finished_at: Number(event.payload.finished_at ?? 0) || null,
             updated_at: Number(event.payload.updated_at ?? event.created_at ?? Date.now()),
@@ -550,15 +577,136 @@ type NodeRuntimeSelector = (state: ExecutionStoreState) => SyntheticNodeState | 
 type NodeRuntimeListSelector = (state: ExecutionStoreState) => ExecutionNodeRuntime[]
 type PipelineResultSelector = (state: ExecutionStoreState) => PipelineResult[]
 type ExecutionUiContextSelector = (state: ExecutionStoreState) => JsonObject
-type NodeInspectorSelector = (state: ExecutionStoreState) => {
+type NodeInspectorSnapshot = {
   execution?: PipelineExecution
   uiContext: JsonObject
   triggerPayload: JsonObject
   ruleId: string
   nodeRuntime: ExecutionNodeRuntime
+  runtimeOutput?: JsonValue
   nodeResults: PipelineResult[]
   outputManifest: JsonValue
   error: string
+}
+type NodeInspectorSelector = (state: ExecutionStoreState) => NodeInspectorSnapshot
+
+const nodeRuntimeSelectorCache = new Map<string, NodeRuntimeSelector>()
+const nodeRuntimeListSelectorCache = new Map<string, NodeRuntimeListSelector>()
+const pipelineResultSelectorCache = new Map<string, PipelineResultSelector>()
+const executionUiContextSelectorCache = new Map<string, ExecutionUiContextSelector>()
+const nodeInspectorSelectorCache = new Map<string, NodeInspectorSelector>()
+
+function getExecutionRevisionKey(state: ExecutionStoreState, executionId: string): string {
+  return `${state.topologyRevisions[executionId] ?? 0}:${state.runtimeRevisions[executionId] ?? 0}`
+}
+
+function asStableObject(value: JsonValue | undefined): JsonObject {
+  const object = coerceObject(value)
+  return Object.keys(object).length ? object : EMPTY_JSON_OBJECT
+}
+
+function hasMeaningfulValue(value: JsonValue | undefined): boolean {
+  if (value === undefined || value === null || value === '') {
+    return false
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0
+  }
+  if (typeof value === 'object') {
+    return Object.keys(coerceObject(value)).length > 0
+  }
+  return true
+}
+
+function extractRuntimeOutput(nodeRuntime: ExecutionNodeRuntime): JsonValue | undefined {
+  const runtimeRecord = nodeRuntime as ExecutionNodeRuntime & {
+    output?: JsonValue | string
+    runtime?: JsonValue | string
+  }
+  const directOutput =
+    runtimeRecord.output === undefined ? undefined : parseJsonValue(runtimeRecord.output as JsonValue | string | undefined)
+  if (hasMeaningfulValue(directOutput)) {
+    return directOutput
+  }
+
+  const runtimePayload =
+    runtimeRecord.runtime === undefined ? undefined : parseJsonValue(runtimeRecord.runtime as JsonValue | string | undefined)
+  const runtimeObject = coerceObject(runtimePayload)
+  const nestedOutput = runtimeObject.output
+  return hasMeaningfulValue(nestedOutput) ? nestedOutput : undefined
+}
+
+function buildExecutionNodeRuntime(
+  state: ExecutionStoreState,
+  executionId: string,
+  nodeId: string,
+): SyntheticNodeState | PipelineNodeRun {
+  const synthetic = state.syntheticExecutions[executionId]
+  if (synthetic) {
+    return (
+      synthetic.nodeStates[nodeId] ?? {
+        execution_id: executionId,
+        node_id: nodeId,
+        title: nodeId,
+        template_id: 'unknown',
+        ordinal: 0,
+        role: 'task',
+        ports: [],
+        status: 'queued',
+        summary: '',
+        error: '',
+        updated_at: synthetic.updatedAt,
+      }
+    )
+  }
+
+  const nodeRun = state.pipelineNodeRuns[`${executionId}:${nodeId}`]
+  if (nodeRun) {
+    return nodeRun
+  }
+
+  const execution = state.pipelineExecutions[executionId]
+  return {
+    execution_id: executionId,
+    node_id: nodeId,
+    template_id: 'unknown',
+    ordinal: 0,
+    status: execution?.current_node_id === nodeId && execution.status === 'running' ? 'running' : execution?.status ?? 'queued',
+    summary: '',
+    error: execution?.error ?? '',
+    output_manifest: EMPTY_JSON_OBJECT,
+    updated_at: execution?.updated_at ?? 0,
+  }
+}
+
+function buildExecutionNodeRuntimes(state: ExecutionStoreState, executionId: string): ExecutionNodeRuntime[] {
+  if (!executionId) {
+    return EMPTY_NODE_RUNTIMES
+  }
+
+  const synthetic = state.syntheticExecutions[executionId]
+  if (synthetic) {
+    return sortNodeRuntimes(Object.values(synthetic.nodeStates))
+  }
+
+  const nodeRuns = Object.values(state.pipelineNodeRuns).filter((nodeRun) => nodeRun.execution_id === executionId)
+  if (!nodeRuns.length) {
+    return fallbackPipelineNodeRuntimes(state, executionId)
+  }
+
+  const knownNodeIds = new Set(nodeRuns.map((nodeRun) => nodeRun.node_id))
+  const fallbackNodes = fallbackPipelineNodeRuntimes(state, executionId).filter((nodeRun) => !knownNodeIds.has(nodeRun.node_id))
+  return sortNodeRuntimes([...nodeRuns, ...fallbackNodes])
+}
+
+function buildExecutionUiContext(state: ExecutionStoreState, executionId: string): JsonObject {
+  const execution = state.pipelineExecutions[executionId]
+  if (!execution) {
+    return EMPTY_JSON_OBJECT
+  }
+
+  const blueprint = coerceBlueprint(execution.blueprint) as PipelineBlueprint
+  return asStableObject(blueprint.ui_context)
 }
 
 export function selectPipelineExecution(executionId: string): PipelineExecutionSelector {
@@ -566,93 +714,157 @@ export function selectPipelineExecution(executionId: string): PipelineExecutionS
 }
 
 export function selectExecutionNodeRuntime(executionId: string, nodeId: string): NodeRuntimeSelector {
-  return (state) => {
-    const synthetic = state.syntheticExecutions[executionId]
-    if (synthetic) {
-      return (
-        synthetic.nodeStates[nodeId] ?? {
-          execution_id: executionId,
-          node_id: nodeId,
-          title: nodeId,
-          template_id: 'unknown',
-          ordinal: 0,
-          role: 'task',
-          ports: [],
-          status: 'queued',
-          summary: '',
-          error: '',
-          updated_at: synthetic.updatedAt,
-        }
-      )
-    }
-    const nodeRun = state.pipelineNodeRuns[`${executionId}:${nodeId}`]
-    if (nodeRun) {
-      return nodeRun
-    }
-    const execution = state.pipelineExecutions[executionId]
-    return {
-      execution_id: executionId,
-      node_id: nodeId,
-      template_id: 'unknown',
-      ordinal: 0,
-      status: execution?.current_node_id === nodeId && execution.status === 'running' ? 'running' : execution?.status ?? 'queued',
-      summary: '',
-      error: execution?.error ?? '',
-      output_manifest: {},
-      updated_at: execution?.updated_at ?? Date.now(),
-    }
+  const cacheKey = `${executionId}:${nodeId}`
+  const cached = nodeRuntimeSelectorCache.get(cacheKey)
+  if (cached) {
+    return cached
   }
+
+  let lastRevisionKey = ''
+  let lastSnapshot: SyntheticNodeState | PipelineNodeRun | null = null
+
+  const selector: NodeRuntimeSelector = (state) => {
+    const revisionKey = getExecutionRevisionKey(state, executionId)
+    if (lastSnapshot && revisionKey === lastRevisionKey) {
+      return lastSnapshot
+    }
+
+    lastRevisionKey = revisionKey
+    lastSnapshot = buildExecutionNodeRuntime(state, executionId, nodeId)
+    return lastSnapshot
+  }
+
+  nodeRuntimeSelectorCache.set(cacheKey, selector)
+  return selector
 }
 
 export function selectExecutionNodeRuntimes(executionId: string): NodeRuntimeListSelector {
-  return (state) => {
-    const synthetic = state.syntheticExecutions[executionId]
-    if (synthetic) {
-      return sortNodeRuntimes(Object.values(synthetic.nodeStates))
-    }
-    const nodeRuns = Object.values(state.pipelineNodeRuns).filter((nodeRun) => nodeRun.execution_id === executionId)
-    if (!nodeRuns.length) {
-      return fallbackPipelineNodeRuntimes(state, executionId)
+  const cached = nodeRuntimeListSelectorCache.get(executionId)
+  if (cached) {
+    return cached
+  }
+
+  let lastRevisionKey = ''
+  let lastSnapshot = EMPTY_NODE_RUNTIMES
+
+  const selector: NodeRuntimeListSelector = (state) => {
+    if (!executionId) {
+      return EMPTY_NODE_RUNTIMES
     }
 
-    const knownNodeIds = new Set(nodeRuns.map((nodeRun) => nodeRun.node_id))
-    const fallbackNodes = fallbackPipelineNodeRuntimes(state, executionId).filter((nodeRun) => !knownNodeIds.has(nodeRun.node_id))
-    return sortNodeRuntimes([...nodeRuns, ...fallbackNodes])
+    const revisionKey = getExecutionRevisionKey(state, executionId)
+    if (revisionKey === lastRevisionKey) {
+      return lastSnapshot
+    }
+
+    lastRevisionKey = revisionKey
+    lastSnapshot = buildExecutionNodeRuntimes(state, executionId)
+    return lastSnapshot
   }
+
+  nodeRuntimeListSelectorCache.set(executionId, selector)
+  return selector
 }
 
 export function selectExecutionResults(executionId: string): PipelineResultSelector {
-  return (state) => state.pipelineResults[executionId] ?? []
+  const cached = pipelineResultSelectorCache.get(executionId)
+  if (cached) {
+    return cached
+  }
+
+  let lastRevisionKey = ''
+  let lastSnapshot = EMPTY_PIPELINE_RESULTS
+
+  const selector: PipelineResultSelector = (state) => {
+    if (!executionId) {
+      return EMPTY_PIPELINE_RESULTS
+    }
+
+    const revisionKey = getExecutionRevisionKey(state, executionId)
+    if (revisionKey === lastRevisionKey) {
+      return lastSnapshot
+    }
+
+    lastRevisionKey = revisionKey
+    lastSnapshot = state.pipelineResults[executionId] ?? EMPTY_PIPELINE_RESULTS
+    return lastSnapshot
+  }
+
+  pipelineResultSelectorCache.set(executionId, selector)
+  return selector
 }
 
 export function selectExecutionUiContext(executionId: string): ExecutionUiContextSelector {
-  return (state) => {
-    const execution = state.pipelineExecutions[executionId]
-    if (!execution) {
-      return {}
-    }
-    const blueprint = coerceBlueprint(execution.blueprint) as PipelineBlueprint
-    return coerceObject(blueprint.ui_context)
+  const cached = executionUiContextSelectorCache.get(executionId)
+  if (cached) {
+    return cached
   }
+
+  let lastRevisionKey = ''
+  let lastSnapshot = EMPTY_JSON_OBJECT
+
+  const selector: ExecutionUiContextSelector = (state) => {
+    if (!executionId) {
+      return EMPTY_JSON_OBJECT
+    }
+
+    const revisionKey = getExecutionRevisionKey(state, executionId)
+    if (revisionKey === lastRevisionKey) {
+      return lastSnapshot
+    }
+
+    lastRevisionKey = revisionKey
+    lastSnapshot = buildExecutionUiContext(state, executionId)
+    return lastSnapshot
+  }
+
+  executionUiContextSelectorCache.set(executionId, selector)
+  return selector
 }
 
 export function selectNodeInspectorContext(executionId: string, nodeId: string): NodeInspectorSelector {
-  return (state) => {
+  const cacheKey = `${executionId}:${nodeId}`
+  const cached = nodeInspectorSelectorCache.get(cacheKey)
+  if (cached) {
+    return cached
+  }
+
+  let lastRevisionKey = ''
+  let lastSnapshot: NodeInspectorSnapshot | null = null
+
+  const selector: NodeInspectorSelector = (state) => {
+    const revisionKey = getExecutionRevisionKey(state, executionId)
+    if (lastSnapshot && revisionKey === lastRevisionKey) {
+      return lastSnapshot
+    }
+
     const execution = state.pipelineExecutions[executionId]
-    const uiContext = execution ? coerceObject((coerceBlueprint(execution.blueprint) as PipelineBlueprint).ui_context) : {}
-    const triggerPayload = coerceObject(uiContext.trigger_payload)
-    const nodeRuntime = selectExecutionNodeRuntime(executionId, nodeId)(state)
-    const nodeResults = (state.pipelineResults[executionId] ?? []).filter((result) => result.node_id === nodeId)
-    const outputManifest = 'output_manifest' in nodeRuntime ? nodeRuntime.output_manifest ?? {} : {}
-    return {
+    const uiContext = buildExecutionUiContext(state, executionId)
+    const triggerPayload = asStableObject(uiContext.trigger_payload)
+    const nodeRuntime = buildExecutionNodeRuntime(state, executionId, nodeId)
+    const executionResults = state.pipelineResults[executionId] ?? EMPTY_PIPELINE_RESULTS
+    const nodeResults = executionResults.length
+      ? executionResults.filter((result) => result.node_id === nodeId)
+      : EMPTY_PIPELINE_RESULTS
+    const outputManifest =
+      'output_manifest' in nodeRuntime ? (nodeRuntime.output_manifest ?? EMPTY_JSON_OBJECT) : EMPTY_JSON_OBJECT
+    const runtimeOutput = extractRuntimeOutput(nodeRuntime)
+
+    lastRevisionKey = revisionKey
+    lastSnapshot = {
       execution,
       uiContext,
       triggerPayload,
       ruleId: String(uiContext.rule_id ?? ''),
       nodeRuntime,
+      runtimeOutput,
       nodeResults,
       outputManifest,
       error: String(('error' in nodeRuntime ? nodeRuntime.error : '') || execution?.error || ''),
     }
+    return lastSnapshot
   }
+
+  nodeInspectorSelectorCache.set(cacheKey, selector)
+  return selector
 }

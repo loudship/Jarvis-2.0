@@ -1,0 +1,1 @@
+Traverse the "Synthetic Sunrise" manuscript nodes and flag any lore contradictions in the UMB journal. Focus app: obsidian.exe. Window: Synthetic Sunrise Draft.

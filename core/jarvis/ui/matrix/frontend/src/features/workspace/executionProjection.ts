@@ -16,6 +16,7 @@ import type {
 } from '../../types/bridge'
 import type { SyntheticExecutionState } from '../../store/executionStore'
 import { coerceBlueprint, coerceObject } from '../../store/normalizers'
+import type { EditableBlueprintState } from './editableBlueprint'
 
 type ProjectionBuildInput = {
   pipelineExecutions: Record<string, PipelineExecution>
@@ -148,6 +149,36 @@ function entryNodeIds(nodes: ExecutionProjectionNode[], edges: ExecutionProjecti
   return entryIds.length ? entryIds : nodes.filter((node) => node.role !== 'trigger').slice(0, 1).map((node) => node.id)
 }
 
+function isProcessingStatus(status: string): boolean {
+  const normalized = String(status).trim().toLowerCase()
+  return normalized === 'running' || normalized === 'starting'
+}
+
+function activePipelineNodeIds(
+  execution: PipelineExecution,
+  nodeRuns: Record<string, PipelineNodeRun>,
+  workflowNodes: ExecutionProjectionNode[],
+): string[] {
+  const activeIds = new Set<string>()
+
+  if (execution.current_node_id && isProcessingStatus(execution.status)) {
+    activeIds.add(execution.current_node_id)
+  }
+
+  for (const nodeRun of Object.values(nodeRuns)) {
+    if (nodeRun.execution_id !== execution.execution_id || !isProcessingStatus(nodeRun.status)) {
+      continue
+    }
+    activeIds.add(nodeRun.node_id)
+  }
+
+  return workflowNodes.filter((node) => activeIds.has(node.id)).map((node) => node.id)
+}
+
+function activeSyntheticNodeIds(execution: SyntheticExecutionState): string[] {
+  return execution.nodeOrder.filter((nodeId) => isProcessingStatus(execution.nodeStates[nodeId]?.status ?? ''))
+}
+
 function buildPipelineProjection(
   execution: PipelineExecution,
   nodeRuns: Record<string, PipelineNodeRun>,
@@ -203,6 +234,7 @@ function buildPipelineProjection(
     projectionId: execution.execution_id,
     executionId: execution.execution_id,
     aggregateId: execution.execution_id,
+    graphId: execution.graph_id || execution.execution_id,
     title: pipelineTitle(execution, ruleId),
     family: 'pipeline',
     triggerKind,
@@ -211,6 +243,7 @@ function buildPipelineProjection(
     entryNodeIds: entryNodeIds(nodes, edges),
     nodeIds: nodes.map((node) => node.id),
     edgeIds: edges.map((edge) => edge.id),
+    activeNodeIds: activePipelineNodeIds(execution, nodeRuns, workflowNodes),
     nodes,
     edges,
     isSingleNode: workflowNodes.length <= 1,
@@ -243,6 +276,7 @@ function buildSyntheticProjection(execution: SyntheticExecutionState, topologyRe
     projectionId: execution.executionId,
     executionId: execution.executionId,
     aggregateId: execution.executionId,
+    graphId: execution.executionId,
     title: execution.title,
     family: execution.family,
     triggerKind: execution.triggerKind,
@@ -251,6 +285,7 @@ function buildSyntheticProjection(execution: SyntheticExecutionState, topologyRe
     entryNodeIds: entryNodeIds(nodes, edges),
     nodeIds: nodes.map((node) => node.id),
     edgeIds: edges.map((edge) => edge.id),
+    activeNodeIds: activeSyntheticNodeIds(execution),
     nodes,
     edges,
     isSingleNode: nodes.filter((node) => node.role !== 'trigger').length <= 1,
@@ -296,26 +331,67 @@ function nodeSize(node: ExecutionProjectionNode): { width: number; height: numbe
 export function buildLayoutJobs(
   projections: Record<string, ExecutionProjection>,
   previousLayouts: Record<string, Record<string, { x: number; y: number }>>,
+  sizeOverrides: Record<string, Record<string, { width: number; height: number }>>,
+  editableBlueprints: Record<string, EditableBlueprintState> = {},
 ): LayoutJob[] {
   return Object.values(projections)
     .sort((left, right) => right.updatedAt - left.updatedAt)
-    .map((projection) => ({
-      projectionId: projection.projectionId,
-      executionId: projection.executionId,
-      topologyRevision: projection.topologyRevision,
-      family: projection.family,
-      laneKey: projection.laneKey,
-      updatedAt: projection.updatedAt,
-      previousLayout: previousLayouts[projection.projectionId],
-      nodes: projection.nodes.map((node) => ({
-        id: node.id,
-        role: node.role,
-        ...nodeSize(node),
-      })),
-      edges: projection.edges.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-      })),
-    }))
+    .map((projection) => {
+      const editable = editableBlueprints[projection.projectionId]
+      const triggerNodes = projection.nodes.filter((node) => node.role === 'trigger')
+      const nodes =
+        projection.family === 'pipeline' && editable
+          ? [
+              ...triggerNodes,
+              ...(editable.draft.nodes ?? []).map(
+                (node, index) =>
+                  ({
+                    id: node.id,
+                    role: 'task' as CanvasNodeRole,
+                    title: String(node.title ?? node.id),
+                    templateId: String(node.template_id),
+                    ports: node.ports ?? [],
+                    ordinal: index + 1,
+                  }) satisfies ExecutionProjectionNode,
+              ),
+            ]
+          : projection.nodes
+      const edges =
+        projection.family === 'pipeline' && editable
+          ? [
+              ...projection.edges.filter((edge) => edge.source === 'trigger' || edge.target === 'trigger'),
+              ...(editable.draft.edges ?? []).map((edge) => ({
+                id: edge.id,
+                source: edge.source_node_id,
+                target: edge.target_node_id,
+              })),
+            ]
+          : projection.edges
+
+      return {
+        projectionId: projection.projectionId,
+        executionId: projection.executionId,
+        topologyRevision: projection.topologyRevision,
+        family: projection.family,
+        laneKey: projection.laneKey,
+        updatedAt: projection.updatedAt,
+        previousLayout: previousLayouts[projection.projectionId],
+        nodes: nodes.map((node) => ({
+          id: node.id,
+          role: node.role,
+          ...(sizeOverrides[projection.projectionId]?.[node.id] ??
+            (projection.family === 'pipeline' && editable
+              ? {
+                  width: Math.round(Number((editable.draft.nodes ?? []).find((draftNode) => draftNode.id === node.id)?.size?.width ?? nodeSize(node).width)),
+                  height: Math.round(Number((editable.draft.nodes ?? []).find((draftNode) => draftNode.id === node.id)?.size?.height ?? nodeSize(node).height)),
+                }
+              : nodeSize(node))),
+        })),
+        edges: edges.map((edge) => ({
+          id: edge.id,
+          source: edge.source,
+          target: edge.target,
+        })),
+      }
+    })
 }

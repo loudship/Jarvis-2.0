@@ -21,6 +21,44 @@ export interface PipelinePort {
   multiple?: boolean
 }
 
+export interface NodeTemplateDefaultSize {
+  width: number
+  height: number
+}
+
+export interface NodeTemplateConfigOption {
+  value: string
+  label: string
+}
+
+export interface NodeTemplateConfigField {
+  field_id: string
+  label: string
+  field_type: string
+  default?: JsonValue
+  minimum?: number | null
+  maximum?: number | null
+  step?: number | null
+  options?: NodeTemplateConfigOption[]
+  placeholder?: string
+  help_text?: string
+}
+
+export interface NodeTemplateManifest {
+  template_id: string
+  title: string
+  description?: string
+  tags?: string[]
+  accent?: string
+  default_size?: NodeTemplateDefaultSize
+  inputs?: PipelinePort[]
+  outputs?: PipelinePort[]
+  config_schema?: NodeTemplateConfigField[]
+  config_defaults?: JsonObject
+  runtime?: JsonObject
+  recursive_compatible?: boolean
+}
+
 export interface PipelineBlueprintNode {
   id: string
   template_id: string
@@ -42,7 +80,12 @@ export interface PipelineBlueprintEdge {
 }
 
 export interface PipelineBlueprint {
+  schema_version?: string
   execution_id?: string
+  graph_id?: string
+  ui_session_id?: string
+  heartbeat_key?: string
+  submitted_at?: string
   topological_order?: string[]
   nodes?: PipelineBlueprintNode[]
   edges?: PipelineBlueprintEdge[]
@@ -75,6 +118,8 @@ export interface PipelineNodeRun {
   summary: string
   error: string
   output_manifest?: JsonValue
+  output?: JsonValue
+  runtime?: JsonValue
   started_at?: number | null
   finished_at?: number | null
   updated_at?: number | null
@@ -119,6 +164,8 @@ export interface BridgeBootstrapPayload {
   system_events: SystemEvent[]
   journal_events: JournalEvent[]
   hardware_snapshot?: BridgeTelemetryPayload
+  available_rule_targets?: BridgeRuleTarget[]
+  node_templates?: NodeTemplateManifest[]
   generated_at: number
 }
 
@@ -127,7 +174,39 @@ export interface BridgeMessage<T = unknown> {
   payload: T
 }
 
-export type BridgeCommandAction = 'PAUSE_EXECUTION' | 'MANUAL_TRIGGER' | 'CANCEL_EXECUTION'
+export interface BridgeRuleTarget {
+  rule_id: string
+  title: string
+  description: string
+}
+
+export interface BlueprintUpdatedNode extends PipelineBlueprintNode {
+  changed_fields: string[]
+}
+
+export type UpdatedEdgeOperation =
+  | {
+      op: 'upsert'
+      edge: PipelineBlueprintEdge
+    }
+  | {
+      op: 'delete'
+      edge_id: string
+    }
+
+export interface BlueprintDeltaManifest {
+  created_nodes: PipelineBlueprintNode[]
+  updated_nodes: BlueprintUpdatedNode[]
+  deleted_nodes: string[]
+  updated_edges: UpdatedEdgeOperation[]
+}
+
+export type BridgeCommandAction =
+  | 'PAUSE_EXECUTION'
+  | 'MANUAL_TRIGGER'
+  | 'CANCEL_EXECUTION'
+  | 'SUBMIT_BLUEPRINT'
+  | 'UPDATE_BLUEPRINT'
 
 export interface PauseExecutionCommand {
   command_id: string
@@ -146,6 +225,21 @@ export interface ManualTriggerCommand {
   source: 'matrix_frontend'
 }
 
+export interface SubmitBlueprintCommand {
+  command_id: string
+  action: 'SUBMIT_BLUEPRINT'
+  execution_id: string
+  graph_id: string
+  ui_session_id: string
+  heartbeat_key: string
+  submitted_at: string
+  topological_order: string[]
+  nodes: PipelineBlueprintNode[]
+  edges: PipelineBlueprintEdge[]
+  ui_context: JsonObject
+  source: 'matrix_frontend'
+}
+
 export interface CancelExecutionCommand {
   command_id: string
   action: 'CANCEL_EXECUTION'
@@ -155,7 +249,22 @@ export interface CancelExecutionCommand {
   reason: string
 }
 
-export type BridgeCommand = PauseExecutionCommand | ManualTriggerCommand | CancelExecutionCommand
+export interface UpdateBlueprintCommand {
+  command_id: string
+  action: 'UPDATE_BLUEPRINT'
+  graph_id: string
+  source_execution_id: string
+  ui_session_id: string
+  delta_manifest: BlueprintDeltaManifest
+  source: 'matrix_frontend'
+}
+
+export type BridgeCommand =
+  | PauseExecutionCommand
+  | ManualTriggerCommand
+  | CancelExecutionCommand
+  | SubmitBlueprintCommand
+  | UpdateBlueprintCommand
 
 export interface BridgeCommandAck {
   command_id: string
@@ -182,6 +291,14 @@ export interface BridgeTelemetryPayload {
   non_jarvis_vram_mb?: number
   watchdog_threshold_mb?: number
   timestamp?: number
+}
+
+export interface BridgeHeartbeatPayload {
+  ui_session_id: string
+  heartbeat_key: string
+  execution_id?: string
+  surface: string
+  timestamp: number
 }
 
 export type LaneKey =
@@ -218,6 +335,7 @@ export interface ExecutionProjection {
   projectionId: string
   executionId: string
   aggregateId: string
+  graphId: string
   title: string
   family: ExecutionFamily
   triggerKind: TriggerKind
@@ -226,6 +344,7 @@ export interface ExecutionProjection {
   entryNodeIds: string[]
   nodeIds: string[]
   edgeIds: string[]
+  activeNodeIds: string[]
   nodes: ExecutionProjectionNode[]
   edges: ExecutionProjectionEdge[]
   isSingleNode: boolean

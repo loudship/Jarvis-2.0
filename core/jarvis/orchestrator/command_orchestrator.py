@@ -356,6 +356,16 @@ class CommandOrchestrator:
                 logger.exception("Pipeline blueprint submission fault: %s", exc)
                 return False, str(exc)
 
+        if normalized in {"/update_blueprint", "update_blueprint"}:
+            if not isinstance(args, dict):
+                return False, "Blueprint delta payload must be a JSON object."
+
+            try:
+                return pipeline_orchestrator.update_blueprint(args)
+            except Exception as exc:
+                logger.exception("Blueprint delta update fault: %s", exc)
+                return False, str(exc)
+
         if normalized in {"/pipeline_cancel", "pipeline_cancel"}:
             if isinstance(args, dict):
                 execution_id = str(args.get("execution_id") or "").strip() or None

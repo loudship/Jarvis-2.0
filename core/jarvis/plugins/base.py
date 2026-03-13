@@ -317,6 +317,8 @@ class BaseNodePlugin(ABC):
     accent = "#9AA5B1"
     default_size = (220.0, 140.0)
     description = ""
+    tags: tuple[str, ...] = ()
+    recursive_compatible = False
     sort_order = 100
 
     executor_kind = "cpu"

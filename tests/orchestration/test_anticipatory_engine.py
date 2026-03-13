@@ -61,6 +61,63 @@ class AnticipatoryEngineTests(unittest.TestCase):
             prompt_path.read_text(encoding="utf-8"),
         )
 
+    def test_system_diagnostic_rule_compiles_manual_trigger_and_schedules(self) -> None:
+        worker_pool = mock.Mock()
+        engine = AnticipatoryEngine(worker_pool=worker_pool, cache_root=tempfile.mkdtemp(prefix="jarvis-anticipatory-"))
+        rule = next(rule for rule in engine._rules if str(rule.get("rule_id") or "") == "system_diagnostic")
+
+        self.assertEqual("manual_trigger", str(rule["triggers"][0]["kind"]))
+
+        engine._execute_job = mock.Mock()
+        engine.start()
+        try:
+            triggered = engine.trigger_rule("system_diagnostic", {"source": "matrix_frontend"})
+            engine._queue.join()
+        finally:
+            engine.stop()
+
+        self.assertTrue(triggered)
+        engine._execute_job.assert_called_once()
+
+    def test_emit_journal_event_action_appends_synthetic_signal(self) -> None:
+        worker_pool = mock.Mock()
+        engine = AnticipatoryEngine(worker_pool=worker_pool, cache_root=tempfile.mkdtemp(prefix="jarvis-anticipatory-"))
+        rule = next(rule for rule in engine._rules if str(rule.get("rule_id") or "") == "system_diagnostic")
+        action = next(action for action in rule["actions"] if str(action.get("action_id") or "") == "emit_glm_sample")
+
+        with mock.patch("core.jarvis.orchestration.anticipatory_engine.umb.append_journal_event") as append_journal_event:
+            result = engine._execute_action(dict(action), rule, "diag-request-1", {"source": "matrix_frontend"}, {})
+
+        append_journal_event.assert_called_once()
+        kwargs = append_journal_event.call_args.kwargs
+        self.assertEqual("telemetry", kwargs["stream"])
+        self.assertEqual("glm.wddm.sampled", kwargs["event_type"])
+        self.assertEqual("system_diagnostic:glm_sample", kwargs["aggregate_id"])
+        self.assertTrue(bool(kwargs["payload"]["simulated"]))
+        self.assertEqual("5440", str(kwargs["payload"]["non_jarvis_vram_mb"]))
+        self.assertEqual("emit_journal_event", result["type"])
+        self.assertEqual("glm.wddm.sampled", result["event_type"])
+
+    def test_simulated_watchdog_events_do_not_trigger_reflex_guard(self) -> None:
+        worker_pool = mock.Mock()
+        engine = AnticipatoryEngine(worker_pool=worker_pool, cache_root=tempfile.mkdtemp(prefix="jarvis-anticipatory-"))
+        engine._handle_watchdog_sample = mock.Mock()
+
+        engine._handle_live_signal_event(
+            {
+                "event_type": "glm.wddm.sampled",
+                "payload": {"simulated": True, "non_jarvis_vram_mb": 4096},
+            }
+        )
+        engine._handle_live_signal_event(
+            {
+                "event_type": "VRAM_ARBITER_ALERT",
+                "payload": {"simulated": True, "non_jarvis_vram_mb": 4096},
+            }
+        )
+
+        engine._handle_watchdog_sample.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

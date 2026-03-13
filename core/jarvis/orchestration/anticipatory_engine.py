@@ -352,9 +352,13 @@ class AnticipatoryEngine:
             self._dispatch_idle_thresholds()
             return
         if event_type == "glm.wddm.sampled":
+            if bool(payload_dict.get("simulated")):
+                return
             self._handle_watchdog_sample(payload_dict)
             return
         if event_type == "VRAM_ARBITER_ALERT":
+            if bool(payload_dict.get("simulated")):
+                return
             self._handle_watchdog_sample(payload_dict, fallback_reason="watchdog_risk_shift")
             return
         if self._is_foreground_signal(event_type, payload_dict):
@@ -664,9 +668,69 @@ class AnticipatoryEngine:
                 },
             )
             return {"type": action_type, "execution_id": source.get("execution_id"), "event_type": event_type, "content_excerpt": excerpt}
+        if action_type == "emit_journal_event":
+            event_type = str(action.get("event_type") or "").strip()
+            if not event_type:
+                raise ValueError("emit_journal_event requires an event_type.")
+            stream = str(action.get("stream") or "orchestration").strip() or "orchestration"
+            aggregate_value = self._format_action_payload(
+                action.get("aggregate_id") or str(rule.get("rule_id") or request_id),
+                payload,
+                request_id,
+                rule,
+            )
+            payload_value = self._format_action_payload(action.get("payload") or {}, payload, request_id, rule)
+            journal_payload = dict(payload_value) if isinstance(payload_value, Mapping) else {"value": payload_value}
+            aggregate_id = str(aggregate_value or request_id)
+            umb.append_journal_event(
+                stream=stream,
+                event_type=event_type,
+                aggregate_id=aggregate_id,
+                payload=journal_payload,
+            )
+            return {
+                "type": action_type,
+                "event_type": event_type,
+                "aggregate_id": aggregate_id,
+                "stream": stream,
+                "payload": journal_payload,
+            }
         if action_type == "glm_evict_all":
             return dict(self._evict_callback(str(action.get("reason") or "anticipatory_rule"), payload.get("sample"), int(payload.get("non_jarvis_vram_mb", 0) or 0)) or {})
         raise ValueError(f"Unsupported anticipatory action type '{action_type}'.")
+
+    def _format_action_payload(
+        self,
+        value: Any,
+        payload: Mapping[str, Any],
+        request_id: str,
+        rule: Mapping[str, Any],
+    ) -> Any:
+        timestamp = float(self._time_fn())
+        formatter = _SafeFormatDict(
+            {
+                **{str(key): item for key, item in dict(payload).items()},
+                "request_id": request_id,
+                "rule_id": str(rule.get("rule_id") or ""),
+                "priority": str(rule.get("priority") or ""),
+                "workspace_root": self.workspace_root,
+                "timestamp": timestamp,
+                "detected_at": timestamp,
+            }
+        )
+        return self._format_action_value(value, formatter)
+
+    def _format_action_value(self, value: Any, formatter: Mapping[str, Any]) -> Any:
+        if isinstance(value, str):
+            try:
+                return value.format_map(_SafeFormatDict({str(key): item for key, item in dict(formatter).items()}))
+            except Exception:
+                return value
+        if isinstance(value, Mapping):
+            return {str(key): self._format_action_value(item, formatter) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._format_action_value(item, formatter) for item in value]
+        return value
 
     def _run_worker_node(
         self,
@@ -1025,6 +1089,8 @@ class AnticipatoryEngine:
                     triggers.append({"kind": kind, "idle_seconds_gte": float(raw_trigger.get("idle_seconds_gte", 0.0) or 0.0)})
                 elif kind == "watchdog_non_jarvis_vram_mb":
                     triggers.append({"kind": kind, "threshold_mb": int(raw_trigger.get("threshold_mb", 0) or 0)})
+                elif kind == "manual_trigger":
+                    triggers.append({"kind": kind})
             actions = [dict(raw_action or {}, type=str(raw_action.get("type") or "").strip().lower(), action_id=str(raw_action.get("action_id") or f"{rule_id}_{index}").strip()) for index, raw_action in enumerate(list(raw_rule.get("actions") or []), start=1)]
             if triggers and actions:
                 rules.append({"rule_id": rule_id, "priority": str(raw_rule.get("priority") or "medium").strip().lower(), "debounce_seconds": float(raw_rule.get("debounce_seconds", 0.0) or 0.0), "triggers": tuple(triggers), "actions": tuple(actions)})
