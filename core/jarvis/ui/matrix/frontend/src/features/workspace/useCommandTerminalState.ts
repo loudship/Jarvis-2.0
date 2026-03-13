@@ -1,22 +1,13 @@
 import { useMemo } from 'react'
 
-import { buildBlueprintSubmissionCommand, buildRuleTriggerCommand } from './dispatchExecution'
-import { selectActiveProjection, useCanvasStore, useExecutionStore, useTransportStore } from '../../store/matrixStore'
+import {
+  buildBlueprintSubmissionCommand,
+  buildRuleTriggerCommand,
+  buildUpdateBlueprintCommand,
+} from './dispatchExecution'
+import { selectActiveProjection, useCanvasStore, useTransportStore } from '../../store/matrixStore'
 import type { BridgeRuleTarget } from '../../types/bridge'
 import type { ExecutionProjection } from '../../types/bridge'
-
-const EMPTY_NODE_OVERRIDES: Record<string, { x: number; y: number }> = {}
-const EMPTY_SIZE_OVERRIDES: Record<string, { width: number; height: number }> = {}
-const EMPTY_EDGE_OVERRIDES: Record<
-  string,
-  {
-    id: string
-    source: string
-    target: string
-    sourceHandle?: string
-    targetHandle?: string
-  }
-> = {}
 
 export type CommandTargetOption =
   | {
@@ -62,20 +53,12 @@ export function useCommandTerminalState() {
   const projections = useCanvasStore((state) => state.projections)
   const orderedProjectionIds = useCanvasStore((state) => state.orderedProjectionIds)
   const selectedProjectionId = useCanvasStore((state) => state.selectedProjectionId)
-  const nodePositionOverrides = useCanvasStore(
-    (state) => state.nodePositionOverrides[selectedProjectionId] ?? EMPTY_NODE_OVERRIDES,
-  )
-  const nodeSizeOverrides = useCanvasStore(
-    (state) => state.nodeSizeOverrides[selectedProjectionId] ?? EMPTY_SIZE_OVERRIDES,
-  )
-  const manualEdgeOverrides = useCanvasStore(
-    (state) => state.manualEdgeOverrides[selectedProjectionId] ?? EMPTY_EDGE_OVERRIDES,
-  )
   const selectProjection = useCanvasStore((state) => state.selectProjection)
   const clearSelectedNode = useCanvasStore((state) => state.clearSelectedNode)
-  const execution = useExecutionStore((state) =>
-    activeProjection?.executionId ? state.pipelineExecutions[activeProjection.executionId] : undefined,
-  )
+  const getSelectedDraftBlueprint = useCanvasStore((state) => state.getSelectedDraftBlueprint)
+  const computeSelectedBlueprintDelta = useCanvasStore((state) => state.computeSelectedBlueprintDelta)
+  const isSelectedBlueprintDirty = useCanvasStore((state) => state.isSelectedBlueprintDirty)
+  const requestProjectionLayout = useCanvasStore((state) => state.requestProjectionLayout)
 
   const projectionOptions = useMemo(
     () => orderedProjectionIds.map((projectionId) => projections[projectionId]).filter(Boolean),
@@ -94,9 +77,19 @@ export function useCommandTerminalState() {
     [projectionOptions, resolvedSelectedProjectionId],
   )
 
+  const selectedDraftBlueprint = useMemo(() => getSelectedDraftBlueprint(), [getSelectedDraftBlueprint, selectedProjectionId])
+  const selectedBlueprintDelta = useMemo(
+    () => computeSelectedBlueprintDelta(),
+    [computeSelectedBlueprintDelta, selectedProjectionId],
+  )
+  const isBlueprintDirty = useMemo(
+    () => isSelectedBlueprintDirty(),
+    [isSelectedBlueprintDirty, selectedProjectionId],
+  )
+
   const options = useMemo<CommandTargetOption[]>(() => {
     const nextOptions: CommandTargetOption[] = []
-    if (activeProjection?.family === 'pipeline' && execution) {
+    if (activeProjection?.family === 'pipeline' && selectedDraftBlueprint) {
       nextOptions.push({
         id: 'canvas-blueprint',
         kind: 'canvas_blueprint',
@@ -123,7 +116,7 @@ export function useCommandTerminalState() {
     )
 
     return nextOptions
-  }, [activeProjection, availableRuleTargets, execution, pendingExecution, selectedProjectionId])
+  }, [activeProjection, availableRuleTargets, pendingExecution, selectedDraftBlueprint, selectedProjectionId])
 
   const resolvedSelectedTargetId = useMemo(() => {
     if (!options.length) {
@@ -153,25 +146,26 @@ export function useCommandTerminalState() {
         ? buildBlueprintSubmissionCommand({
             prompt,
             projection: activeProjection,
-            execution,
+            blueprint: selectedDraftBlueprint,
+            sourceExecutionId: activeProjection?.executionId ?? '',
             uiSessionId,
             heartbeatKey,
-            positionOverrides: nodePositionOverrides,
-            sizeOverrides: nodeSizeOverrides,
-            manualEdgeOverrides,
           })
         : null,
-    [
-      activeProjection,
-      execution,
-      heartbeatKey,
-      manualEdgeOverrides,
-      nodePositionOverrides,
-      nodeSizeOverrides,
-      prompt,
-      selectedOption?.kind,
-      uiSessionId,
-    ],
+    [activeProjection, heartbeatKey, prompt, selectedDraftBlueprint, selectedOption?.kind, uiSessionId],
+  )
+
+  const saveValidation = useMemo(
+    () =>
+      selectedBlueprintDelta
+        ? buildUpdateBlueprintCommand({
+            graphId: selectedBlueprintDelta.graphId,
+            sourceExecutionId: selectedBlueprintDelta.sourceExecutionId,
+            uiSessionId,
+            deltaManifest: selectedBlueprintDelta.deltaManifest,
+          })
+        : null,
+    [selectedBlueprintDelta, uiSessionId],
   )
 
   const disabledReason =
@@ -188,7 +182,10 @@ export function useCommandTerminalState() {
             : ''
 
   const statusText =
-    lastError || disabledReason || (selectedOption ? selectedOption.description : 'Awaiting target selection.')
+    lastError ||
+    disabledReason ||
+    (isBlueprintDirty ? 'Draft graph changes are staged locally and ready to sync.' : '') ||
+    (selectedOption ? selectedOption.description : 'Awaiting target selection.')
   const statusTone: CommandTerminalStatusTone = lastError ? 'error' : disabledReason ? 'warning' : 'ready'
 
   return {
@@ -203,6 +200,9 @@ export function useCommandTerminalState() {
     statusText,
     statusTone,
     isExecuteDisabled: dispatchState === 'deploying' || Boolean(disabledReason),
+    isSaveDisabled:
+      dispatchState === 'deploying' || !selectedBlueprintDelta || !saveValidation?.ok || !isBlueprintDirty,
+    isTidyDisabled: !selectedProjection || selectedProjection.family !== 'pipeline',
     setPrompt: (nextPrompt: string) => {
       setCommandPrompt(nextPrompt)
       clearTerminalError()
@@ -217,6 +217,19 @@ export function useCommandTerminalState() {
       clearTerminalError()
     },
     selectedProjectionLabel: selectedProjection ? describeProjectionFamily(selectedProjection) : 'Awaiting execution view.',
+    saveLayout: () => {
+      if (!saveValidation?.ok) {
+        return
+      }
+      beginTerminalDispatch(saveValidation.command.command_id, 'canvas_blueprint', null)
+      enqueueCommand(saveValidation.command, saveValidation.meta)
+    },
+    tidyLayout: () => {
+      if (!selectedProjection || selectedProjection.family !== 'pipeline') {
+        return
+      }
+      requestProjectionLayout(selectedProjection.projectionId)
+    },
     execute: () => {
       if (!selectedOption) {
         return
@@ -235,12 +248,10 @@ export function useCommandTerminalState() {
       const blueprintResult = buildBlueprintSubmissionCommand({
         prompt,
         projection: activeProjection,
-        execution,
+        blueprint: selectedDraftBlueprint,
+        sourceExecutionId: activeProjection?.executionId ?? '',
         uiSessionId,
         heartbeatKey,
-        positionOverrides: nodePositionOverrides,
-        sizeOverrides: nodeSizeOverrides,
-        manualEdgeOverrides,
       })
       if (!blueprintResult.ok) {
         return

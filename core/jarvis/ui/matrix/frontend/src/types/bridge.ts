@@ -21,6 +21,44 @@ export interface PipelinePort {
   multiple?: boolean
 }
 
+export interface NodeTemplateDefaultSize {
+  width: number
+  height: number
+}
+
+export interface NodeTemplateConfigOption {
+  value: string
+  label: string
+}
+
+export interface NodeTemplateConfigField {
+  field_id: string
+  label: string
+  field_type: string
+  default?: JsonValue
+  minimum?: number | null
+  maximum?: number | null
+  step?: number | null
+  options?: NodeTemplateConfigOption[]
+  placeholder?: string
+  help_text?: string
+}
+
+export interface NodeTemplateManifest {
+  template_id: string
+  title: string
+  description?: string
+  tags?: string[]
+  accent?: string
+  default_size?: NodeTemplateDefaultSize
+  inputs?: PipelinePort[]
+  outputs?: PipelinePort[]
+  config_schema?: NodeTemplateConfigField[]
+  config_defaults?: JsonObject
+  runtime?: JsonObject
+  recursive_compatible?: boolean
+}
+
 export interface PipelineBlueprintNode {
   id: string
   template_id: string
@@ -42,7 +80,12 @@ export interface PipelineBlueprintEdge {
 }
 
 export interface PipelineBlueprint {
+  schema_version?: string
   execution_id?: string
+  graph_id?: string
+  ui_session_id?: string
+  heartbeat_key?: string
+  submitted_at?: string
   topological_order?: string[]
   nodes?: PipelineBlueprintNode[]
   edges?: PipelineBlueprintEdge[]
@@ -122,6 +165,7 @@ export interface BridgeBootstrapPayload {
   journal_events: JournalEvent[]
   hardware_snapshot?: BridgeTelemetryPayload
   available_rule_targets?: BridgeRuleTarget[]
+  node_templates?: NodeTemplateManifest[]
   generated_at: number
 }
 
@@ -136,7 +180,33 @@ export interface BridgeRuleTarget {
   description: string
 }
 
-export type BridgeCommandAction = 'PAUSE_EXECUTION' | 'MANUAL_TRIGGER' | 'CANCEL_EXECUTION' | 'SUBMIT_BLUEPRINT'
+export interface BlueprintUpdatedNode extends PipelineBlueprintNode {
+  changed_fields: string[]
+}
+
+export type UpdatedEdgeOperation =
+  | {
+      op: 'upsert'
+      edge: PipelineBlueprintEdge
+    }
+  | {
+      op: 'delete'
+      edge_id: string
+    }
+
+export interface BlueprintDeltaManifest {
+  created_nodes: PipelineBlueprintNode[]
+  updated_nodes: BlueprintUpdatedNode[]
+  deleted_nodes: string[]
+  updated_edges: UpdatedEdgeOperation[]
+}
+
+export type BridgeCommandAction =
+  | 'PAUSE_EXECUTION'
+  | 'MANUAL_TRIGGER'
+  | 'CANCEL_EXECUTION'
+  | 'SUBMIT_BLUEPRINT'
+  | 'UPDATE_BLUEPRINT'
 
 export interface PauseExecutionCommand {
   command_id: string
@@ -179,11 +249,22 @@ export interface CancelExecutionCommand {
   reason: string
 }
 
+export interface UpdateBlueprintCommand {
+  command_id: string
+  action: 'UPDATE_BLUEPRINT'
+  graph_id: string
+  source_execution_id: string
+  ui_session_id: string
+  delta_manifest: BlueprintDeltaManifest
+  source: 'matrix_frontend'
+}
+
 export type BridgeCommand =
   | PauseExecutionCommand
   | ManualTriggerCommand
   | CancelExecutionCommand
   | SubmitBlueprintCommand
+  | UpdateBlueprintCommand
 
 export interface BridgeCommandAck {
   command_id: string
@@ -254,6 +335,7 @@ export interface ExecutionProjection {
   projectionId: string
   executionId: string
   aggregateId: string
+  graphId: string
   title: string
   family: ExecutionFamily
   triggerKind: TriggerKind

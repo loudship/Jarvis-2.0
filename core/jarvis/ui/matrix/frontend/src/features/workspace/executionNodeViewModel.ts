@@ -96,7 +96,7 @@ export function buildExecutionNodeViewModel(
   return {
     eyebrow: eyebrowFor(data.kind, data.ordinal),
     laneLabel: LANE_LABELS[data.laneKey],
-    title: data.title,
+    title: data.bypassed ? `${data.title} (Bypassed)` : data.title,
     templateId: data.templateId,
     status,
     summary: error || summary || defaultSummary(data.kind),
@@ -104,9 +104,11 @@ export function buildExecutionNodeViewModel(
     outputs: grouped.outputs,
     showPorts: data.kind !== 'trigger',
     frameClassName: [
-      'relative h-full overflow-hidden rounded-[1.35rem] border p-4 text-cyan-50 shadow-[0_28px_85px_rgba(0,0,0,0.5),0_0_0_1px_rgba(103,232,249,0.04)] transition-[width,height,box-shadow,border-color,transform] duration-300',
+      'relative h-full overflow-hidden rounded-[1.35rem] border p-4 text-cyan-50 shadow-[0_28px_85px_rgba(0,0,0,0.5),0_0_0_1px_rgba(103,232,249,0.04)] transition-[width,height,box-shadow,border-color,transform,opacity] duration-300',
       KIND_FRAMES[data.kind],
       isExecutionSelected ? 'border-cyan-300/30' : '',
+      data.bypassed ? 'opacity-50 saturate-75' : '',
+      data.materializing ? 'node-materialize' : '',
       activeGlow,
     ].join(' '),
     statusClassName: `rounded-full border px-3 py-1 font-mono text-[0.65rem] uppercase tracking-[0.26em] ${statusTone(status)}`,
@@ -116,6 +118,8 @@ export function buildExecutionNodeViewModel(
         ? 'text-rose-100/82'
         : status === 'running' || status === 'starting' || isOptimisticRunning
           ? 'text-cyan-50/90'
-          : 'text-cyan-100/78',
+          : data.bypassed
+            ? 'text-cyan-100/56'
+            : 'text-cyan-100/78',
   }
 }

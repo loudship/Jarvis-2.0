@@ -8,6 +8,8 @@ export function CommandTerminal() {
   const [showSavedState, setShowSavedState] = useState(false)
   const {
     dispatchState,
+    isSaveDisabled,
+    isTidyDisabled,
     options,
     projectionOptions,
     resolvedSelectedTargetId,
@@ -15,10 +17,12 @@ export function CommandTerminal() {
     selectedOption,
     selectedProjection,
     selectedProjectionLabel,
+    saveLayout,
     setProjectionId,
     setTargetId,
     statusText,
     statusTone,
+    tidyLayout,
     isExecuteDisabled,
     execute,
   } = useCommandTerminalState()
@@ -80,27 +84,40 @@ export function CommandTerminal() {
           </div>
         </label>
 
-        <button
-          type="button"
-          onClick={() => {
-            setShowSavedState(true)
-            if (savedTimeoutRef.current) {
-              window.clearTimeout(savedTimeoutRef.current)
-            }
-            savedTimeoutRef.current = window.setTimeout(() => {
-              setShowSavedState(false)
-              savedTimeoutRef.current = null
-            }, 1400)
-          }}
-          className={[
-            'rounded-full border px-5 py-3 font-mono text-[0.72rem] uppercase tracking-[0.28em] transition',
-            showSavedState
-              ? 'border-emerald-300/30 bg-emerald-400/12 text-emerald-50'
-              : 'border-cyan-300/14 bg-black/28 text-cyan-100/74 hover:border-cyan-300/28 hover:bg-cyan-400/8',
-          ].join(' ')}
-        >
-          {showSavedState ? 'Saved' : '[ Save Layout ]'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={isTidyDisabled}
+            onClick={tidyLayout}
+            className="rounded-full border border-cyan-300/14 bg-black/28 px-5 py-3 font-mono text-[0.72rem] uppercase tracking-[0.28em] text-cyan-100/74 transition enabled:hover:border-cyan-300/28 enabled:hover:bg-cyan-400/8 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            [ TIDY ]
+          </button>
+
+          <button
+            type="button"
+            disabled={isSaveDisabled}
+            onClick={() => {
+              saveLayout()
+              setShowSavedState(true)
+              if (savedTimeoutRef.current) {
+                window.clearTimeout(savedTimeoutRef.current)
+              }
+              savedTimeoutRef.current = window.setTimeout(() => {
+                setShowSavedState(false)
+                savedTimeoutRef.current = null
+              }, 1400)
+            }}
+            className={[
+              'rounded-full border px-5 py-3 font-mono text-[0.72rem] uppercase tracking-[0.28em] transition disabled:cursor-not-allowed disabled:opacity-45',
+              showSavedState
+                ? 'border-emerald-300/30 bg-emerald-400/12 text-emerald-50'
+                : 'border-cyan-300/14 bg-black/28 text-cyan-100/74 enabled:hover:border-cyan-300/28 enabled:hover:bg-cyan-400/8',
+            ].join(' ')}
+          >
+            {showSavedState ? 'Saved' : '[ Save Layout ]'}
+          </button>
+        </div>
 
         <button
           type="button"

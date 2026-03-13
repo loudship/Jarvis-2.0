@@ -3,40 +3,34 @@ import type {
   BridgeRuleTarget,
   JsonObject,
   PipelineBlueprint,
-  PipelineBlueprintEdge,
   PipelineBlueprintNode,
-  PipelineExecution,
   PipelinePort,
   SubmitBlueprintCommand,
   ExecutionProjection,
+  UpdateBlueprintCommand,
 } from '../../types/bridge'
 import type { QueuedBridgeCommandMeta } from '../../store/transportStore'
-import { coerceBlueprint, coerceObject } from '../../store/normalizers'
+import { cloneBlueprint } from './editableBlueprint'
+import { coerceObject } from '../../store/normalizers'
 
 const WORKSPACE_ROOT = 'C:/Jarvis/workspace'
 const COMMAND_SURFACE = 'command_terminal'
 const PROMPT_INJECTION_PRIORITY = ['prompt', 'draft', 'query', 'topic', 'payload']
 
-type ManualEdgeOverride = {
-  id: string
-  source: string
-  target: string
-  sourceHandle?: string
-  targetHandle?: string
-}
-
-type NodePositionOverride = { x: number; y: number }
-type NodeSizeOverride = { width: number; height: number }
-
 type BuildBlueprintCommandInput = {
   prompt: string
   projection: ExecutionProjection | undefined
-  execution: PipelineExecution | undefined
+  blueprint: PipelineBlueprint | null
+  sourceExecutionId: string
   uiSessionId: string
   heartbeatKey: string
-  positionOverrides: Record<string, NodePositionOverride>
-  sizeOverrides: Record<string, NodeSizeOverride>
-  manualEdgeOverrides: Record<string, ManualEdgeOverride>
+}
+
+type BuildUpdateBlueprintCommandInput = {
+  graphId: string
+  sourceExecutionId: string
+  uiSessionId: string
+  deltaManifest: UpdateBlueprintCommand['delta_manifest']
 }
 
 type BuildBlueprintCommandResult =
@@ -45,6 +39,17 @@ type BuildBlueprintCommandResult =
       command: SubmitBlueprintCommand
       meta: QueuedBridgeCommandMeta
       focusProjectionId: string
+    }
+  | {
+      ok: false
+      error: string
+    }
+
+type BuildUpdateBlueprintResult =
+  | {
+      ok: true
+      command: UpdateBlueprintCommand
+      meta: QueuedBridgeCommandMeta
     }
   | {
       ok: false
@@ -82,11 +87,6 @@ function createGraphId(): string {
   return `graph_${createUuid('graph').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`
 }
 
-function isPipelineBlueprint(value: PipelineExecution['blueprint']): value is PipelineBlueprint {
-  const blueprint = coerceBlueprint(value)
-  return Array.isArray(blueprint.nodes) && Array.isArray(blueprint.edges)
-}
-
 function normalizePorts(ports: PipelinePort[] | undefined): PipelinePort[] {
   return Array.isArray(ports) ? ports.map((port) => ({ ...port })) : []
 }
@@ -99,12 +99,6 @@ function cloneBlueprintNode(node: PipelineBlueprintNode): PipelineBlueprintNode 
     ports: normalizePorts(node.ports),
     config: coerceObject(node.config),
     runtime: coerceObject(node.runtime),
-  }
-}
-
-function cloneBlueprintEdge(edge: PipelineBlueprintEdge): PipelineBlueprintEdge {
-  return {
-    ...edge,
   }
 }
 
@@ -132,53 +126,6 @@ function targetPriorityPort(node: PipelineBlueprintNode): string {
 
   const typed = inputs.find((port) => ['text', 'any'].includes(String(port.port_type ?? '').toLowerCase()))
   return typed?.id ?? inputs[0].id
-}
-
-function topologicalSort(nodes: PipelineBlueprintNode[], edges: PipelineBlueprintEdge[]): string[] {
-  const ordering = new Map(nodes.map((node, index) => [node.id, index]))
-  const adjacency = new Map<string, string[]>()
-  const inDegree = new Map<string, number>()
-
-  for (const node of nodes) {
-    adjacency.set(node.id, [])
-    inDegree.set(node.id, 0)
-  }
-
-  for (const edge of edges) {
-    if (!adjacency.has(edge.source_node_id) || !adjacency.has(edge.target_node_id)) {
-      throw new Error('Manual wiring points at an unknown node.')
-    }
-    adjacency.get(edge.source_node_id)?.push(edge.target_node_id)
-    inDegree.set(edge.target_node_id, (inDegree.get(edge.target_node_id) ?? 0) + 1)
-  }
-
-  const ready = [...inDegree.entries()]
-    .filter(([, degree]) => degree === 0)
-    .map(([nodeId]) => nodeId)
-    .sort((left, right) => (ordering.get(left) ?? 0) - (ordering.get(right) ?? 0))
-  const ordered: string[] = []
-
-  while (ready.length) {
-    const current = ready.shift()!
-    ordered.push(current)
-
-    for (const target of (adjacency.get(current) ?? []).sort(
-      (left, right) => (ordering.get(left) ?? 0) - (ordering.get(right) ?? 0),
-    )) {
-      const nextDegree = (inDegree.get(target) ?? 0) - 1
-      inDegree.set(target, nextDegree)
-      if (nextDegree === 0) {
-        ready.push(target)
-        ready.sort((left, right) => (ordering.get(left) ?? 0) - (ordering.get(right) ?? 0))
-      }
-    }
-  }
-
-  if (ordered.length !== nodes.length) {
-    throw new Error('Manual wiring created a cycle in the execution graph.')
-  }
-
-  return ordered
 }
 
 function buildInjectedUserNode(prompt: string, targets: PipelineBlueprintNode[]): PipelineBlueprintNode {
@@ -216,6 +163,14 @@ function buildInjectedUserNode(prompt: string, targets: PipelineBlueprintNode[])
   }
 }
 
+function ensureTopologicalOrder(blueprint: PipelineBlueprint): string[] {
+  const current = Array.isArray(blueprint.topological_order) ? blueprint.topological_order.map(String) : []
+  const nodeIds = (blueprint.nodes ?? []).map((node) => node.id)
+  const orderedIds = current.filter((nodeId) => nodeIds.includes(nodeId))
+  const missingIds = nodeIds.filter((nodeId) => !orderedIds.includes(nodeId))
+  return [...orderedIds, ...missingIds]
+}
+
 export function buildRuleTriggerCommand(prompt: string, ruleTarget: BridgeRuleTarget): BuildRuleCommandResult {
   const commandId = createCommandId()
   return {
@@ -239,49 +194,52 @@ export function buildRuleTriggerCommand(prompt: string, ruleTarget: BridgeRuleTa
   }
 }
 
+export function buildUpdateBlueprintCommand(input: BuildUpdateBlueprintCommandInput): BuildUpdateBlueprintResult {
+  if (!input.graphId || !input.sourceExecutionId) {
+    return { ok: false, error: 'A selected pipeline blueprint is required before layout can be saved.' }
+  }
+
+  const hasChanges =
+    input.deltaManifest.created_nodes.length ||
+    input.deltaManifest.updated_nodes.length ||
+    input.deltaManifest.deleted_nodes.length ||
+    input.deltaManifest.updated_edges.length
+  if (!hasChanges) {
+    return { ok: false, error: 'No local layout changes are waiting to be saved.' }
+  }
+
+  const commandId = createCommandId()
+  return {
+    ok: true,
+    command: {
+      command_id: commandId,
+      action: 'UPDATE_BLUEPRINT',
+      graph_id: input.graphId,
+      source_execution_id: input.sourceExecutionId,
+      ui_session_id: input.uiSessionId,
+      delta_manifest: input.deltaManifest,
+      source: 'matrix_frontend',
+    },
+    meta: {
+      issuedBy: 'command_terminal',
+    },
+  }
+}
+
 export function buildBlueprintSubmissionCommand(input: BuildBlueprintCommandInput): BuildBlueprintCommandResult {
-  const { prompt, projection, execution, uiSessionId, heartbeatKey, positionOverrides, sizeOverrides, manualEdgeOverrides } = input
+  const { prompt, projection, blueprint, sourceExecutionId, uiSessionId, heartbeatKey } = input
 
   if (!projection || projection.family !== 'pipeline') {
     return { ok: false, error: 'The selected projection is monitoring-only and cannot be executed.' }
   }
 
-  if (!execution || !isPipelineBlueprint(execution.blueprint)) {
+  if (!blueprint?.nodes?.length) {
     return { ok: false, error: 'The selected canvas graph does not expose a runnable blueprint.' }
   }
 
-  const blueprint = coerceBlueprint(execution.blueprint) as PipelineBlueprint
-  const baseNodes = (blueprint.nodes ?? []).map((node) => {
-    const cloned = cloneBlueprintNode(node)
-    const positionOverride = positionOverrides[cloned.id]
-    const sizeOverride = sizeOverrides[cloned.id]
-    if (positionOverride) {
-      cloned.position = { ...positionOverride }
-    }
-    if (sizeOverride) {
-      cloned.size = { ...sizeOverride }
-    }
-    return cloned
-  })
-
-  if (!baseNodes.length) {
-    return { ok: false, error: 'The selected blueprint is missing node definitions.' }
-  }
-
-  const nodeLookup = new Map(baseNodes.map((node) => [node.id, node]))
-  const baseEdges = (blueprint.edges ?? []).map(cloneBlueprintEdge)
-  const mergedEdges = [
-    ...baseEdges,
-    ...Object.values(manualEdgeOverrides).map((edge) => ({
-      id: edge.id,
-      source_node_id: edge.source,
-      source_port_id: edge.sourceHandle ?? '',
-      target_node_id: edge.target,
-      target_port_id: edge.targetHandle ?? '',
-      port_type: '',
-    })),
-  ]
-
+  const draftBlueprint = cloneBlueprint(blueprint)
+  const baseNodes = (draftBlueprint.nodes ?? []).map(cloneBlueprintNode)
+  const mergedEdges = [...(draftBlueprint.edges ?? [])]
   const promptText = prompt.trim()
   const existingPromptSource = baseNodes.find((node) => node.template_id === 'user_input')
 
@@ -312,7 +270,6 @@ export function buildBlueprintSubmissionCommand(input: BuildBlueprintCommandInpu
 
     const injectedNode = buildInjectedUserNode(promptText, compatibleTargets.map((item) => item.node))
     baseNodes.unshift(injectedNode)
-    nodeLookup.set(injectedNode.id, injectedNode)
     mergedEdges.unshift(
       ...compatibleTargets.map((item) => ({
         id: `${injectedNode.id}:prompt->${item.node.id}:${item.targetPortId}`,
@@ -323,28 +280,21 @@ export function buildBlueprintSubmissionCommand(input: BuildBlueprintCommandInpu
         port_type: 'text',
       })),
     )
-  }
-
-  let topologicalOrder: string[]
-  try {
-    topologicalOrder = topologicalSort(baseNodes, mergedEdges)
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : 'The execution graph is cyclic and cannot be submitted.',
-    }
+    draftBlueprint.topological_order = [injectedNode.id, ...ensureTopologicalOrder(draftBlueprint)]
+  } else {
+    draftBlueprint.topological_order = ensureTopologicalOrder(draftBlueprint)
   }
 
   const executionId = createExecutionId()
-  const graphId = createGraphId()
+  const graphId = String(draftBlueprint.graph_id ?? projection.graphId ?? createGraphId())
   const submittedAt = toIsoTimestamp()
   const targetedNodeIds = new Set(mergedEdges.map((edge) => edge.target_node_id))
   const entryNodeIds = baseNodes
     .filter((node) => !targetedNodeIds.has(node.id))
     .map((node) => node.id)
-  const optimisticEntryNodeIds = entryNodeIds.length ? entryNodeIds : topologicalOrder.slice(0, 1)
+  const optimisticEntryNodeIds = entryNodeIds.length ? entryNodeIds : draftBlueprint.topological_order.slice(0, 1)
   const uiContext: JsonObject = {
-    ...coerceObject(blueprint.ui_context),
+    ...coerceObject(draftBlueprint.ui_context),
     source: 'matrix_frontend',
     surface: COMMAND_SURFACE,
     prompt: promptText,
@@ -353,7 +303,7 @@ export function buildBlueprintSubmissionCommand(input: BuildBlueprintCommandInpu
     workspace_root: WORKSPACE_ROOT,
     node_count: baseNodes.length,
     edge_count: mergedEdges.length,
-    source_execution_id: execution.execution_id,
+    source_execution_id: sourceExecutionId,
     entry_node_ids: optimisticEntryNodeIds,
   }
 
@@ -368,7 +318,7 @@ export function buildBlueprintSubmissionCommand(input: BuildBlueprintCommandInpu
       ui_session_id: uiSessionId,
       heartbeat_key: heartbeatKey,
       submitted_at: submittedAt,
-      topological_order: topologicalOrder,
+      topological_order: draftBlueprint.topological_order,
       nodes: baseNodes,
       edges: mergedEdges,
       ui_context: uiContext,

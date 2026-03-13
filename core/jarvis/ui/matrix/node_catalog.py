@@ -20,6 +20,8 @@ class NodeTemplate:
     config_schema: tuple[PluginConfigField, ...] = field(default_factory=tuple)
     runtime: dict[str, Any] = field(default_factory=dict)
     description: str = ""
+    tags: tuple[str, ...] = field(default_factory=tuple)
+    recursive_compatible: bool = False
 
     def all_ports(self) -> tuple[PortSpec, ...]:
         return self.inputs + self.outputs
@@ -72,6 +74,8 @@ def _build_template(plugin) -> NodeTemplate:
         config_schema=tuple(getattr(plugin, "config_fields", ()) or ()),
         runtime=plugin.runtime_manifest(),
         description=str(plugin.description or ""),
+        tags=tuple(str(tag).strip() for tag in (getattr(plugin, "tags", ()) or ()) if str(tag).strip()),
+        recursive_compatible=bool(getattr(plugin, "recursive_compatible", False)),
     )
 
 

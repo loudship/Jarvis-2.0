@@ -2,6 +2,7 @@ import type { Edge, Node } from '@xyflow/react'
 
 import type { ExecutionProjection, LaneKey, LayoutJob, LayoutResult } from '../../types/bridge'
 import type { ExecutionNodeData } from './ExecutionNode'
+import type { EditableBlueprintState } from './editableBlueprint'
 
 type FlowGraph = {
   nodes: Node<ExecutionNodeData>[]
@@ -23,6 +24,8 @@ type ManualEdgeLookup = Record<
   >
 >
 type OptimisticNodeLookup = Record<string, string[]>
+type EditableBlueprintLookup = Record<string, EditableBlueprintState>
+type MaterializingNodeLookup = Record<string, Record<string, true>>
 
 const LANE_ORDER: LaneKey[] = [
   'creative_development',
@@ -82,6 +85,9 @@ export function buildFlowGraph(
   sizeOverrides: NodeSizeLookup = {},
   manualEdgeOverrides: ManualEdgeLookup = {},
   optimisticNodeActivity: OptimisticNodeLookup = {},
+  editableBlueprints: EditableBlueprintLookup = {},
+  selectedProjectionId = '',
+  materializingNodes: MaterializingNodeLookup = {},
 ): FlowGraph {
   const positionLookup = new Map(layoutResults.map((result) => [result.projectionId, result.positions]))
   const nodes: Node<ExecutionNodeData>[] = []
@@ -93,13 +99,31 @@ export function buildFlowGraph(
       continue
     }
     const positions = positionLookup.get(projection.projectionId) ?? {}
-    for (const node of projection.nodes) {
+    const editable = editableBlueprints[projection.projectionId]
+    const editableNodeLookup = new Map((editable?.draft.nodes ?? []).map((node) => [node.id, node]))
+    const projectionNodes =
+      projection.family === 'pipeline' && editable
+        ? [
+            ...projection.nodes.filter((node) => node.role === 'trigger'),
+            ...(editable.draft.nodes ?? []).map((node, index) => ({
+              id: node.id,
+              title: String(node.title ?? node.id),
+              templateId: String(node.template_id),
+              ports: node.ports ?? [],
+              role: 'task' as const,
+              ordinal: index + 1,
+            })),
+          ]
+        : projection.nodes
+    for (const node of projectionNodes) {
+      const editableNode = editableNodeLookup.get(node.id)
       const size = sizeOverrides[projection.projectionId]?.[node.id]
+      const isEditableProjection = projection.family === 'pipeline' && projection.projectionId === selectedProjectionId
       nodes.push({
         id: `${projection.projectionId}:${node.id}`,
         type: 'executionNode',
         position: positions[node.id] ?? { x: 120, y: 120 },
-        draggable: true,
+        draggable: isEditableProjection && node.role !== 'trigger',
         dragHandle: '.node-drag-handle',
         selectable: true,
         width: size?.width,
@@ -109,9 +133,15 @@ export function buildFlowGraph(
               width: size.width,
               height: size.height,
             }
+          : editableNode?.size
+            ? {
+                width: Number(editableNode.size.width ?? 0),
+                height: Number(editableNode.size.height ?? 0),
+              }
           : undefined,
         data: {
           executionId: projection.executionId,
+          graphId: projection.graphId,
           nodeId: node.id,
           title: node.title,
           templateId: node.templateId,
@@ -119,13 +149,28 @@ export function buildFlowGraph(
           kind: node.role,
           laneKey: projection.laneKey,
           ordinal: node.ordinal,
+          bypassed: Boolean(editableNode?.runtime && 'bypassed' in editableNode.runtime ? editableNode.runtime.bypassed : false),
+          materializing: Boolean(materializingNodes[projection.projectionId]?.[node.id]),
+          isEditableProjection,
         },
       })
     }
-    const projectionEdges = [
-      ...projection.edges,
-      ...Object.values(manualEdgeOverrides[projection.projectionId] ?? {}),
-    ]
+    const projectionEdges =
+      projection.family === 'pipeline' && editable
+        ? [
+            ...projection.edges.filter((edge) => edge.source === 'trigger' || edge.target === 'trigger'),
+            ...(editable.draft.edges ?? []).map((edge) => ({
+              id: edge.id,
+              source: edge.source_node_id,
+              target: edge.target_node_id,
+              sourceHandle: edge.source_port_id || undefined,
+              targetHandle: edge.target_port_id || undefined,
+            })),
+          ]
+        : [
+            ...projection.edges,
+            ...Object.values(manualEdgeOverrides[projection.projectionId] ?? {}),
+          ]
     const optimisticNodeIds = new Set(optimisticNodeActivity[projection.projectionId] ?? [])
 
     for (const edge of projectionEdges) {

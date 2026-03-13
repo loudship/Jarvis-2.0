@@ -37,6 +37,18 @@
   }
 }
 
+@keyframes matrix-node-materialize {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @layer components {
   .hud-scrollbar {
     scrollbar-width: thin;
@@ -110,6 +122,11 @@
 
   .processing-glow {
     animation: matrix-processing-glow 2.2s ease-in-out infinite;
+  }
+
+  .node-materialize {
+    animation: matrix-node-materialize 0.2s ease-out both;
+    transform-origin: center;
   }
 
   .node-resizer-line {

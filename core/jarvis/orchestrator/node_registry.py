@@ -20,6 +20,7 @@ class NodeExecutionDefinition:
     input_ports: tuple[str, ...] = field(default_factory=tuple)
     output_ports: tuple[str, ...] = field(default_factory=tuple)
     prefetch_paths: tuple[str, ...] = field(default_factory=tuple)
+    recursive_compatible: bool = False
 
     def runtime_manifest(self) -> dict[str, Any]:
         return {
@@ -58,6 +59,7 @@ def _definition_from_plugin(plugin) -> NodeExecutionDefinition:
         input_ports=tuple(port.port_id for port in plugin.input_ports),
         output_ports=tuple(port.port_id for port in plugin.output_ports),
         prefetch_paths=tuple(getattr(plugin, "prefetch_paths", ()) or ()),
+        recursive_compatible=bool(getattr(plugin, "recursive_compatible", False)),
     )
 
 

@@ -19,6 +19,7 @@ from websockets.asyncio.server import serve
 
 from core.jarvis.orchestrator.command_orchestrator import command_orchestrator
 from core.jarvis.umb.umb_daemon import UMB_Daemon, umb
+from core.jarvis.ui.matrix.node_catalog import iter_node_templates
 
 logger = logging.getLogger("Matrix_UmbWebSocketBridge")
 RULES_MANIFEST_PATH = Path(__file__).resolve().parents[2] / "orchestration" / "anticipatory_rules.json"
@@ -287,6 +288,7 @@ class MatrixUmbWebSocketBridge:
             "MANUAL_TRIGGER": "/rule_trigger",
             "CANCEL_EXECUTION": "/pipeline_cancel",
             "SUBMIT_BLUEPRINT": "/pipeline_blueprint",
+            "UPDATE_BLUEPRINT": "/update_blueprint",
         }
         command = command_map.get(normalized)
         if not command:
@@ -309,6 +311,7 @@ class MatrixUmbWebSocketBridge:
             "journal_events": list(self._recent_events),
             "hardware_snapshot": self._snapshot_hardware(),
             "available_rule_targets": self._snapshot_rule_targets(),
+            "node_templates": self._snapshot_node_templates(),
             "generated_at": time.time(),
         }
 
@@ -343,6 +346,36 @@ class MatrixUmbWebSocketBridge:
                 }
             )
         return targets
+
+    def _snapshot_node_templates(self) -> list[dict[str, Any]]:
+        templates: list[dict[str, Any]] = []
+        try:
+            catalog = iter_node_templates()
+        except Exception:
+            logger.debug("Matrix bridge failed to load node template catalog.", exc_info=True)
+            return templates
+
+        for template in catalog:
+            templates.append(
+                {
+                    "template_id": str(template.template_id),
+                    "title": str(template.title),
+                    "description": str(template.description or ""),
+                    "tags": [str(tag) for tag in (template.tags or ())],
+                    "accent": str(template.accent or "#9AA5B1"),
+                    "default_size": {
+                        "width": float(template.default_size[0]),
+                        "height": float(template.default_size[1]),
+                    },
+                    "inputs": [port.to_dict() for port in template.inputs],
+                    "outputs": [port.to_dict() for port in template.outputs],
+                    "config_schema": [field.to_dict() for field in template.config_schema],
+                    "config_defaults": dict(template.config or {}),
+                    "runtime": dict(template.runtime or {}),
+                    "recursive_compatible": bool(template.recursive_compatible),
+                }
+            )
+        return templates
 
     def _prime_recent_events(self) -> None:
         if not hasattr(self.umb, "read_journal"):

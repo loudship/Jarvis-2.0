@@ -569,6 +569,61 @@ class UMB_Daemon:
             payload=payload,
         )
 
+    def update_pipeline_blueprint(
+        self,
+        execution_id: str,
+        *,
+        graph_id: str,
+        blueprint: Dict[str, Any],
+        ui_session_id: str | None = None,
+        heartbeat_key: str | None = None,
+        source: str | None = None,
+    ) -> None:
+        now = float(time.time())
+        blueprint_text = json.dumps(blueprint, ensure_ascii=False)
+        rows = self.execute_read(
+            """
+            SELECT ui_session_id, heartbeat_key, source, status, current_node_id, error, created_at, submitted_at, started_at, finished_at
+            FROM pipeline_executions
+            WHERE execution_id = ?
+            LIMIT 1
+            """,
+            (execution_id,),
+        )
+        existing = rows[0] if rows else {}
+        resolved_session_id = str(ui_session_id or existing.get("ui_session_id") or "")
+        resolved_heartbeat_key = str(heartbeat_key or existing.get("heartbeat_key") or "")
+        resolved_source = str(source or existing.get("source") or "matrix_frontend")
+        self.commit_async(
+            """
+            UPDATE pipeline_executions
+            SET graph_id = ?, ui_session_id = ?, heartbeat_key = ?, source = ?, blueprint_json = ?, updated_at = ?
+            WHERE execution_id = ?
+            """,
+            (graph_id, resolved_session_id, resolved_heartbeat_key, resolved_source, blueprint_text, now, execution_id),
+        )
+        self.append_journal_event(
+            stream="pipeline",
+            event_type=events.PIPELINE_EXECUTION_UPDATED,
+            aggregate_id=str(execution_id),
+            payload={
+                "execution_id": str(execution_id),
+                "graph_id": str(graph_id),
+                "ui_session_id": resolved_session_id,
+                "heartbeat_key": resolved_heartbeat_key,
+                "status": str(existing.get("status") or "queued"),
+                "current_node_id": str(existing.get("current_node_id") or ""),
+                "source": resolved_source,
+                "error": str(existing.get("error") or ""),
+                "blueprint_json": blueprint_text,
+                "created_at": existing.get("created_at"),
+                "submitted_at": existing.get("submitted_at"),
+                "started_at": existing.get("started_at"),
+                "finished_at": existing.get("finished_at"),
+                "updated_at": now,
+            },
+        )
+
     def upsert_pipeline_node_run(self, execution_id: str, node_id: str, template_id: str, ordinal: int, status: str, *, summary: str | None = None, error: str | None = None, output_manifest: Any | None = None, started_at: float | None = None, finished_at: float | None = None) -> None:
         now = float(time.time())
         manifest_text = output_manifest if isinstance(output_manifest, str) else (json.dumps(output_manifest, ensure_ascii=False) if output_manifest is not None else None)
@@ -789,7 +844,6 @@ __all__ = [
     "ensure_sensory_services_started",
     "umb",
 ]
-
 
 
 

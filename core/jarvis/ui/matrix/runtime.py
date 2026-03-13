@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import signal
@@ -16,13 +15,16 @@ from urllib.parse import urlparse
 from core.jarvis.orchestration.anticipatory_engine import get_shared_anticipatory_engine
 from core.jarvis.orchestration.worker_pool import get_shared_worker_pool
 from core.jarvis.orchestrator.command_orchestrator import command_orchestrator
+from core.jarvis.ui.matrix.runtime_state_store import (
+    DEFAULT_RUNTIME_STATE,
+    write_runtime_state_snapshot,
+)
 from core.jarvis.ui.matrix.umb_websocket_bridge import BridgeConfig, MatrixUmbWebSocketBridge
 from core.jarvis.umb.umb_daemon import ensure_lore_services_started, umb
 
 logger = logging.getLogger("Jarvis_MatrixRuntime")
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
-DEFAULT_RUNTIME_STATE = Path("C:/Jarvis/run/matrix-runtime.json")
 DEFAULT_WORKSPACE_ROOT = "C:/Jarvis"
 
 
@@ -290,17 +292,10 @@ class MatrixRuntime:
 
     def _write_state_snapshot(self) -> None:
         payload = self.status_snapshot()
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
-        temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-        temp_path.replace(self.state_path)
+        write_runtime_state_snapshot(payload, self.state_path)
 
     def _remove_state_snapshot(self) -> None:
-        try:
-            if self.state_path.exists():
-                self.state_path.unlink()
-        except Exception:
-            logger.debug("Matrix runtime state cleanup fault.", exc_info=True)
+        return
 
 
 def main() -> int:

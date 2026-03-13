@@ -8,6 +8,7 @@ import type {
   JsonObject,
   JsonValue,
   LaneKey,
+  NodeTemplateManifest,
   PipelineBlueprint,
   PipelineExecution,
   PipelineNodeRun,
@@ -59,6 +60,7 @@ export type ExecutionStoreState = {
   pipelineNodeRuns: Record<string, PipelineNodeRun>
   pipelineResults: Record<string, PipelineResult[]>
   syntheticExecutions: Record<string, SyntheticExecutionState>
+  nodeTemplates: Record<string, NodeTemplateManifest>
   topologyRevisions: Record<string, number>
   runtimeRevisions: Record<string, number>
   topologyKeys: Record<string, string>
@@ -367,6 +369,7 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
   pipelineNodeRuns: {},
   pipelineResults: {},
   syntheticExecutions: {},
+  nodeTemplates: {},
   topologyRevisions: {},
   runtimeRevisions: {},
   topologyKeys: {},
@@ -384,6 +387,9 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
         accumulator[normalized.execution_id] = [...(accumulator[normalized.execution_id] ?? []), normalized]
         return accumulator
       }, {})
+      const nodeTemplates = Object.fromEntries(
+        (payload.node_templates ?? []).map((template) => [template.template_id, template]),
+      )
       const syntheticExecutions: Record<string, SyntheticExecutionState> = {}
 
       for (const event of payload.journal_events) {
@@ -423,6 +429,7 @@ export const useExecutionStore = create<ExecutionStoreState>((set) => ({
         pipelineNodeRuns,
         pipelineResults,
         syntheticExecutions,
+        nodeTemplates,
         topologyKeys,
         topologyRevisions,
         runtimeRevisions,
